@@ -1,6 +1,6 @@
 # QIX - HTML5
 
-A faithful browser port of the Taito arcade classic **QIX** (1981). Single HTML file, no dependencies.
+A faithful browser port of the Taito arcade classic **QIX** (1981). Modern ES modules, no build step or dependencies.
 
 ![QIX Demo](Qix-demo.gif)
 
@@ -49,6 +49,22 @@ Claim 75% of the playfield by drawing lines with Styx. Avoid the three opponents
 - Stepwise polygon fill animation
 - High score persistence (localStorage)
 - Web Audio API sound effects
+
+## Code layout
+
+ES modules under `js/` — no bundler required:
+
+| Module | Role |
+|--------|------|
+| `main.js` | Bootstrap, game loop |
+| `game.js` | Game class (all mutable state) |
+| `constants.js` | Frozen enums / tuning |
+| `geometry.js` | Pure vector / polygon math |
+| `renderer.js` | Canvas drawing |
+| `audio.js` | Web Audio wrapper |
+| `input.js` | Keyboard controller |
+| `attract.js` | Attract-mode script interpreter |
+| `assets.js` | Fonts, images, high scores |
 
 ## Credits
 
