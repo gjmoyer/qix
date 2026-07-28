@@ -1,0 +1,14 @@
+{
+  "name": "qix-html5",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Faithful browser port of Taito QIX (1981)",
+  "type": "module",
+  "scripts": {
+    "test": "node --test test/**/*.test.js",
+    "start": "python3 -m http.server 8000"
+  },
+  "engines": {
+    "node": ">=18"
+  }
+}

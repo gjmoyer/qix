@@ -1,16 +1,19 @@
 /** @typedef {[number, number]} Point */
 /** @typedef {Point[]} Polygon */
 
+/** Canvas / display size in pixels */
 export const SCREEN = Object.freeze({
   W: 1024,
   H: 1024,
 });
 
+/** Logical game coordinates (playfield space) */
 export const GAME = Object.freeze({
   W: 256,
   H: 256,
 });
 
+/** Game → canvas pixel scale (draw at full resolution for crisp lines/text) */
 export const SCALE = Object.freeze({
   X: SCREEN.W / GAME.W,
   Y: SCREEN.H / GAME.H,
@@ -47,6 +50,16 @@ export const Font = Object.freeze({
   NORMAL: 0,
   LARGE: 1,
   SCORE: 2,
+});
+
+/** Font CSS sizes for the 1024×1024 canvas */
+export const FONT_CSS = Object.freeze({
+  SMALL: '32px',
+  LARGE: '32px',
+  SCORE: '40px',
+  FALLBACK_SMALL: '32px monospace',
+  FALLBACK_LARGE: '32px monospace',
+  FALLBACK_SCORE: '40px monospace',
 });
 
 export const Align = Object.freeze({

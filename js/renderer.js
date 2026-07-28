@@ -10,15 +10,22 @@ import {
 import { findIntersectIndex } from './geometry.js';
 
 /**
- * Canvas drawing helpers. Owns the offscreen context; no game state.
+ * Canvas drawing helpers. Game coords → screen pixels via SCALE (4×).
+ * Batched strokes + text metric cache for efficiency; full 1024 resolution.
  */
 export class Renderer {
   /** @type {CanvasRenderingContext2D} */
   #g;
   /** @type {{ small: string, large: string, score: string }} */
   #fonts;
-  /** @type {import('./assets.js').loadAllAssets extends (...args: any) => Promise<infer R> ? R['images'] : never} */
+  /** @type {object} */
   #images;
+  /** @type {Map<string, number>} font|text → width */
+  #textWidthCache = new Map();
+  /** @type {Map<string, number>} font → line height */
+  #fontHeightCache = new Map();
+  /** Animation phase driven by game frame counter */
+  #frame = 0;
 
   /**
    * @param {CanvasRenderingContext2D} ctx
@@ -37,6 +44,11 @@ export class Renderer {
 
   get images() {
     return this.#images;
+  }
+
+  /** @param {number} frame */
+  setFrame(frame) {
+    this.#frame = frame;
   }
 
   clear() {
@@ -74,15 +86,36 @@ export class Renderer {
   }
 
   /**
+   * Single path stroke for a polyline/polygon (batched).
    * @param {[number, number][]} lst
    * @param {string} color
    * @param {boolean} [closed]
+   * @param {number} [start]
+   * @param {number} [end] exclusive index into lst for open paths
    */
-  drawList(lst, color, closed = true) {
-    const lim = closed ? lst.length : lst.length - 1;
-    for (let i = 0; i < lim; i++) {
-      this.drawLine(lst[i], lst[(i + 1) % lst.length], color);
+  drawList(lst, color, closed = true, start = 0, end = -1) {
+    const n = lst.length;
+    if (n < 2) return;
+    const g = this.#g;
+    const sx = SCALE.X;
+    const sy = SCALE.Y;
+    g.strokeStyle = color;
+    g.lineWidth = 1;
+    g.beginPath();
+    if (closed) {
+      g.moveTo(lst[0][0] * sx, lst[0][1] * sy);
+      for (let i = 1; i < n; i++) g.lineTo(lst[i][0] * sx, lst[i][1] * sy);
+      g.closePath();
+      g.stroke();
+      return;
     }
+    const last = end < 0 ? n : end;
+    if (last - start < 2) return;
+    g.moveTo(lst[start][0] * sx, lst[start][1] * sy);
+    for (let i = start + 1; i < last; i++) {
+      g.lineTo(lst[i][0] * sx, lst[i][1] * sy);
+    }
+    g.stroke();
   }
 
   /**
@@ -92,14 +125,54 @@ export class Renderer {
   fillPoly(lst, color) {
     if (lst.length < 3) return;
     const g = this.#g;
+    const sx = SCALE.X;
+    const sy = SCALE.Y;
     g.fillStyle = color;
     g.beginPath();
-    g.moveTo(lst[0][0] * SCALE.X, lst[0][1] * SCALE.Y);
+    g.moveTo(lst[0][0] * sx, lst[0][1] * sy);
     for (let i = 1; i < lst.length; i++) {
-      g.lineTo(lst[i][0] * SCALE.X, lst[i][1] * SCALE.Y);
+      g.lineTo(lst[i][0] * sx, lst[i][1] * sy);
     }
     g.closePath();
     g.fill();
+  }
+
+  /**
+   * @param {string} font
+   * @param {string} text
+   */
+  #measureWidth(font, text) {
+    const key = font + '\0' + text;
+    let w = this.#textWidthCache.get(key);
+    if (w !== undefined) return w;
+    const g = this.#g;
+    const prev = g.font;
+    g.font = font;
+    w = g.measureText(text).width;
+    g.font = prev;
+    if (this.#textWidthCache.size > 512) this.#textWidthCache.clear();
+    this.#textWidthCache.set(key, w);
+    return w;
+  }
+
+  /** @param {string} font */
+  #measureHeight(font) {
+    let h = this.#fontHeightCache.get(font);
+    if (h !== undefined) return h;
+    const g = this.#g;
+    const prev = g.font;
+    g.font = font;
+    h = g.measureText('M').width * 1.5;
+    g.font = prev;
+    this.#fontHeightCache.set(font, h);
+    return h;
+  }
+
+  /** @param {number} useFont */
+  #fontFor(useFont) {
+    if (useFont === Font.LARGE) return this.#fonts.large;
+    if (useFont === Font.SCORE) return this.#fonts.score;
+    return this.#fonts.small;
   }
 
   /**
@@ -119,25 +192,18 @@ export class Renderer {
     centerFlags = 0,
     useFont = Font.NORMAL,
   ) {
-    const f =
-      useFont === Font.LARGE
-        ? this.#fonts.large
-        : useFont === Font.SCORE
-          ? this.#fonts.score
-          : this.#fonts.small;
-    const g = this.#g;
-    g.fillStyle = txtColor;
-    g.font = f;
-
-    const m = g.measureText(text);
-    const w = m.width;
-    const h = g.measureText('M').width * 1.5;
+    const f = this.#fontFor(useFont);
+    const w = this.#measureWidth(f, text);
+    const h = this.#measureHeight(f);
     let xc = x;
     let yc = y;
     if (centerFlags & Align.CENTER_X) xc = (SCREEN.W - w) / 2 / SCALE.X;
     if (centerFlags & Align.CENTER_Y) yc = (SCREEN.H - h) / 2 / SCALE.Y;
     if (centerFlags === Align.NO_BLIT) return [w, h];
 
+    const g = this.#g;
+    g.fillStyle = txtColor;
+    g.font = f;
     g.fillText(text, xc * SCALE.X, yc * SCALE.Y + h);
     return [w, h];
   }
@@ -147,7 +213,8 @@ export class Renderer {
    * @param {[number, number]} pos
    */
   showSprite(sprites, pos) {
-    const s = sprites[Math.floor(Math.random() * sprites.length)];
+    if (!sprites.length) return;
+    const s = sprites[this.#frame % sprites.length];
     if (!s) return;
     const w = s.width * SCALE.X;
     const h = s.height * SCALE.Y;
@@ -187,6 +254,73 @@ export class Renderer {
   }
 
   /**
+   * Game-Y for a bottom HUD line so printAt's baseline stays on-canvas.
+   * printAt draws at (yc * SCALE.Y + fontPxHeight); keep that ≤ SCREEN.H.
+   * @param {number} [useFont]
+   */
+  #bottomTextY(useFont = Font.NORMAL) {
+    const f = this.#fontFor(useFont);
+    const hPx = this.#measureHeight(f);
+    // small padding above the canvas edge
+    return (SCREEN.H - hPx - 4) / SCALE.Y;
+  }
+
+  /**
+   * First-run prompt — browsers block audio until a gesture.
+   * @param {number} frame
+   */
+  paintSoundHint(frame) {
+    const pulse = Math.floor(frame / 30) % 2 === 0;
+    if (!pulse) return;
+    this.printAt(
+      'PRESS ANY KEY FOR SOUND',
+      0,
+      this.#bottomTextY(Font.NORMAL),
+      COLOR_HEX[Color.YELLOW],
+      Align.CENTER_X,
+      Font.NORMAL,
+    );
+  }
+
+  /** @param {boolean} muted */
+  paintMuteBadge(muted) {
+    if (!muted) return;
+    this.printAt(
+      'MUTE',
+      4,
+      this.#bottomTextY(Font.NORMAL),
+      COLOR_HEX[Color.GREY],
+      0,
+      Font.NORMAL,
+    );
+  }
+
+  /**
+   * Fatal load error on canvas (no console-only failure).
+   * @param {string} message
+   */
+  paintLoadError(message) {
+    this.clear();
+    this.printAt('LOAD ERROR', 0, 110, COLOR_HEX[Color.RED], Align.CENTER_X, Font.LARGE);
+    this.printAt(
+      String(message).slice(0, 40),
+      0,
+      140,
+      COLOR_HEX[Color.YELLOW],
+      Align.CENTER_X,
+      Font.NORMAL,
+    );
+    this.printAt(
+      'SERVE VIA HTTP AND RELOAD',
+      0,
+      160,
+      COLOR_HEX[Color.WHITE],
+      Align.CENTER_X,
+      Font.NORMAL,
+    );
+  }
+
+  /**
    * @param {object} opts
    * @param {[number, number][]} opts.playfield
    * @param {[number, number][][]} opts.oldPolys
@@ -196,8 +330,8 @@ export class Renderer {
     for (let i = 0; i < oldPolys.length; i++) {
       this.fillPoly(oldPolys[i], oldPolyColors[i]);
     }
-    for (const poly of oldPolys) {
-      this.drawList(poly, COLOR_HEX[Color.WHITE]);
+    for (let i = 0; i < oldPolys.length; i++) {
+      this.drawList(oldPolys[i], COLOR_HEX[Color.WHITE]);
     }
     this.drawList(playfield, COLOR_HEX[Color.WHITE]);
   }
@@ -268,12 +402,13 @@ export class Renderer {
     );
     const { liveW, liveR } = this.#images;
     if (!liveW || !liveR) return;
+    const g = this.#g;
     for (let pl = 0; pl < maxPlayer; pl++) {
       for (let i = 0; i < maxIcons; i++) {
         const sx = 234 + Math.floor(i / 3) * 4;
         const sy = 14 + 11 * pl + (i % 3) * 4;
         const img = playerLives[pl] === maxIcons - i ? liveW : liveR;
-        this.#g.drawImage(
+        g.drawImage(
           img,
           sx * SCALE.X,
           sy * SCALE.Y,
@@ -284,17 +419,33 @@ export class Renderer {
     }
   }
 
-  /**
-   * @param {[number, string][]} highscore
-   */
+  /** @param {[number, string][]} highscore */
   paintHighscore(highscore) {
-    this.printAt('qix KICKERS', 84, 60, COLOR_HEX[Color.WHITE], Align.CENTER_X, Font.LARGE);
+    this.printAt(
+      'qix KICKERS',
+      84,
+      60,
+      COLOR_HEX[Color.WHITE],
+      Align.CENTER_X,
+      Font.LARGE,
+    );
     this.printAt('SCORE', 59, 90, COLOR_HEX[Color.WHITE], 0, Font.LARGE);
     this.printAt('INITIALS', 147, 90, COLOR_HEX[Color.WHITE], 0, Font.LARGE);
     for (let i = 0; i < 10; i++) {
       const [pts, inits] = highscore[i];
-      const dim = this.printAt(String(pts), 86, 109 + i * 7, COLOR_HEX[Color.YELLOW], Align.NO_BLIT);
-      this.printAt(String(pts), 100 - dim[0] / SCALE.X, 109 + i * 7, COLOR_HEX[Color.YELLOW]);
+      const dim = this.printAt(
+        String(pts),
+        86,
+        109 + i * 7,
+        COLOR_HEX[Color.YELLOW],
+        Align.NO_BLIT,
+      );
+      this.printAt(
+        String(pts),
+        100 - dim[0] / SCALE.X,
+        109 + i * 7,
+        COLOR_HEX[Color.YELLOW],
+      );
       this.printAt(inits, 168, 109 + i * 7, COLOR_HEX[Color.YELLOW]);
     }
   }
@@ -311,9 +462,7 @@ export class Renderer {
     this.printAt(entry, 116, 196, COLOR_HEX[Color.WHITE], 0, Font.LARGE);
   }
 
-  /**
-   * @param {number} credit
-   */
+  /** @param {number} credit */
   paintCredits(credit) {
     this.printAt('CREDITS', 0, 11, COLOR_HEX[Color.YELLOW], Align.CENTER_X);
     this.printAt(
@@ -326,7 +475,6 @@ export class Renderer {
   }
 
   /**
-   * Player path with fuse split coloring.
    * @param {object} opts
    * @param {[number, number][]} opts.playersPath
    * @param {{ x: number, y: number, active: boolean }} opts.fuse
@@ -338,10 +486,14 @@ export class Renderer {
       drawSpeedMode === 2 /* FAST */ ? Color.CYAN : Color.DARKRED;
     const fs = findIntersectIndex(playersPath, [fuse.x, fuse.y], false);
     const fi = fs.length ? fs[0] + 1 : 0;
-    this.drawList(playersPath.slice(0, fi), COLOR_HEX[Color.DARKGREY], false);
-    this.drawList(playersPath.slice(fi), COLOR_HEX[col], false);
+    this.drawList(playersPath, COLOR_HEX[Color.DARKGREY], false, 0, fi);
+    this.drawList(playersPath, COLOR_HEX[col], false, fi, playersPath.length);
     if (fi > 0 && fi < playersPath.length) {
-      this.drawLine(playersPath[fi - 1], [fuse.x, fuse.y], COLOR_HEX[Color.DARKGREY]);
+      this.drawLine(
+        playersPath[fi - 1],
+        [fuse.x, fuse.y],
+        COLOR_HEX[Color.DARKGREY],
+      );
       this.drawLine([fuse.x, fuse.y], playersPath[fi], COLOR_HEX[col]);
     }
     if (fuse.active && showFuse) {
@@ -362,7 +514,11 @@ export class Renderer {
     ];
     this.drawList(diamond, COLOR_HEX[Color.RED]);
     if (SCALE.X > 1) {
-      this.drawRect([pos[0] - 1, pos[1] - 1], [pos[0] + 1, pos[1] + 1], COLOR_HEX[Color.WHITE]);
+      this.drawRect(
+        [pos[0] - 1, pos[1] - 1],
+        [pos[0] + 1, pos[1] + 1],
+        COLOR_HEX[Color.WHITE],
+      );
     } else {
       this.drawRect(pos, [pos[0] + 1, pos[1] + 1], COLOR_HEX[Color.WHITE]);
     }
@@ -372,28 +528,31 @@ export class Renderer {
    * @param {{ x: number, y: number, isSuper: boolean }[]} sparxList
    */
   paintSparx(sparxList) {
-    for (const s of sparxList) {
+    for (let i = 0; i < sparxList.length; i++) {
+      const s = sparxList[i];
       const sprites = s.isSuper ? this.#images.superSparx : this.#images.sparx;
       this.showSprite(sprites, [s.x, s.y]);
     }
   }
 
   /**
-   * @param {number[][][]} qixLines  per-qix list of [x1,y1,x2,y2,color]
+   * @param {number[][][]} qixLines
    * @param {number} maxQix
    */
   paintQix(qixLines, maxQix) {
+    const g = this.#g;
+    const sx = SCALE.X;
+    const sy = SCALE.Y;
+    g.lineWidth = 1;
     for (let q = 0; q < maxQix; q++) {
       const lines = qixLines[q];
-      for (const line of lines) {
-        this.drawList(
-          [
-            [line[0], line[1]],
-            [line[2], line[3]],
-          ],
-          line[4],
-          false,
-        );
+      for (let i = 0; i < lines.length; i++) {
+        const line = lines[i];
+        g.strokeStyle = line[4];
+        g.beginPath();
+        g.moveTo(line[0] * sx, line[1] * sy);
+        g.lineTo(line[2] * sx, line[3] * sy);
+        g.stroke();
       }
     }
   }

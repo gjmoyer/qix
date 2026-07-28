@@ -1,5 +1,6 @@
 /**
  * Pure vector / polygon math — no shared mutable state.
+ * Hot paths avoid intermediate pair allocations.
  * @typedef {[number, number]} Point
  * @typedef {Point[]} Polygon
  */
@@ -20,9 +21,18 @@ export const vecEq = (a, b, eps = 0.00001) => {
 /** @param {number} n */
 export const vecSign = (n) => (n ? (n > 0 ? 1 : -1) : 1);
 
-/** @param {Polygon} arr @returns {[Point, Point][]} */
-export const pairwise = (arr) =>
-  arr.map((p, i) => [p, arr[(i + 1) % arr.length]]);
+/**
+ * @param {Polygon} arr
+ * @returns {[Point, Point][]}
+ */
+export const pairwise = (arr) => {
+  const n = arr.length;
+  const res = new Array(n);
+  for (let i = 0; i < n; i++) {
+    res[i] = [arr[i], arr[(i + 1) % n]];
+  }
+  return res;
+};
 
 /**
  * @param {Point} p1
@@ -75,66 +85,62 @@ export function intersectLine(p1, p2, p3, p4, strict = false) {
 
   const s = (d2x * (p1[1] - p3[1]) - d2y * (p1[0] - p3[0])) / det;
   const t = (d1x * (p1[1] - p3[1]) - d1y * (p1[0] - p3[0])) / det;
-  const inRange = strict
-    ? (v) => v >= 0 && v < 1
-    : (v) => v >= 0 && v <= 1;
-  if (inRange(s) && inRange(t)) {
+  if (strict) {
+    if (s >= 0 && s < 1 && t >= 0 && t < 1) {
+      return [[p3[0] + t * d2x, p3[1] + t * d2y]];
+    }
+  } else if (s >= 0 && s <= 1 && t >= 0 && t <= 1) {
     return [[p3[0] + t * d2x, p3[1] + t * d2y]];
   }
   return [];
 }
 
 /**
+ * @param {Point} a
+ * @param {Point} b
+ * @param {number} x
+ * @param {number} y
+ */
+function pointOnSegment(a, b, x, y) {
+  const minX = a[0] < b[0] ? a[0] : b[0];
+  const maxX = a[0] > b[0] ? a[0] : b[0];
+  const minY = a[1] < b[1] ? a[1] : b[1];
+  const maxY = a[1] > b[1] ? a[1] : b[1];
+  if (x < minX || x > maxX || y < minY || y > maxY) return false;
+  const cross = (b[0] - a[0]) * (y - a[1]) - (b[1] - a[1]) * (x - a[0]);
+  return cross * cross < 1e-8;
+}
+
+/**
+ * Point-in-polygon via even-odd ray cast.
  * @param {Polygon} polygon
- * @param {Point} candidate
+ * @param {Point} candidate  uses [0],[1] as x,y
  * @param {boolean} [strict]
  */
 export function isInside(polygon, candidate, strict = true) {
-  let onLine = false;
-  for (let i = 0; i < polygon.length; i++) {
-    if (
-      intersectLine(
-        polygon[i],
-        polygon[(i + 1) % polygon.length],
-        candidate,
-        candidate,
-        true,
-      ).length
-    ) {
-      onLine = true;
-    }
-  }
-  if (onLine) return !strict;
+  const x = candidate[0];
+  const y = candidate[1];
+  const n = polygon.length;
 
-  let minX = Infinity;
-  let minY = Infinity;
-  let maxX = -Infinity;
-  let maxY = -Infinity;
-  for (const v of polygon) {
-    maxX = Math.max(maxX, v[0]);
-    minX = Math.min(minX, v[0]);
-    maxY = Math.max(maxY, v[1]);
-    minY = Math.min(minY, v[1]);
-  }
-  const outside = /** @type {Point} */ ([
-    maxX + (maxX - minX),
-    maxY + (maxY - minY),
-  ]);
-  let count = 0;
-  for (let k = 0; k < polygon.length; k++) {
-    if (
-      intersectLine(
-        polygon[k],
-        polygon[(k + 1) % polygon.length],
-        outside,
-        candidate,
-        true,
-      ).length
-    ) {
-      count++;
+  for (let i = 0; i < n; i++) {
+    if (pointOnSegment(polygon[i], polygon[(i + 1) % n], x, y)) {
+      return !strict;
     }
   }
-  return count % 2 === 1;
+
+  let inside = false;
+  for (let i = 0, j = n - 1; i < n; j = i++) {
+    const yi = polygon[i][1];
+    const yj = polygon[j][1];
+    if (yi === yj) continue;
+    if ((yi > y) !== (yj > y)) {
+      const xi = polygon[i][0];
+      const xj = polygon[j][0];
+      const xInt = ((xj - xi) * (y - yi)) / (yj - yi) + xi;
+      if (x < xInt) inside = !inside;
+    }
+  }
+  return inside;
 }
 
 /**
@@ -146,14 +152,16 @@ export function isInside(polygon, candidate, strict = true) {
 export function findIntersectIndex(poly, pt, close = true) {
   const res = [];
   const lim = close ? poly.length : poly.length - 1;
+  const px = pt[0];
+  const py = pt[1];
   for (let i = 0; i < lim; i++) {
-    const j = (i + 1) % poly.length;
-    if (
-      Math.min(poly[i][0], poly[j][0]) <= pt[0] &&
-      pt[0] <= Math.max(poly[i][0], poly[j][0]) &&
-      Math.min(poly[i][1], poly[j][1]) <= pt[1] &&
-      pt[1] <= Math.max(poly[i][1], poly[j][1])
-    ) {
+    const a = poly[i];
+    const b = poly[(i + 1) % poly.length];
+    const minX = a[0] < b[0] ? a[0] : b[0];
+    const maxX = a[0] > b[0] ? a[0] : b[0];
+    const minY = a[1] < b[1] ? a[1] : b[1];
+    const maxY = a[1] > b[1] ? a[1] : b[1];
+    if (minX <= px && px <= maxX && minY <= py && py <= maxY) {
       res.push(i);
     }
   }
@@ -166,10 +174,12 @@ export function findIntersectIndex(poly, pt, close = true) {
  * @returns {Point}
  */
 export function getFirstCollision(collisions, ignorePt = [-1, -1]) {
-  for (const c of collisions) {
+  for (let ci = 0; ci < collisions.length; ci++) {
+    const c = collisions[ci];
     if (Array.isArray(c[0]) && typeof c[0][0] === 'number') {
-      for (const vi of /** @type {Point[]} */ (c)) {
-        if (!vecEq(vi, ignorePt)) return vi;
+      const arr = /** @type {Point[]} */ (c);
+      for (let vi = 0; vi < arr.length; vi++) {
+        if (!vecEq(arr[vi], ignorePt)) return arr[vi];
       }
     } else if (typeof c[0] === 'number') {
       const pt = /** @type {Point} */ (c);
@@ -183,23 +193,23 @@ export function getFirstCollision(collisions, ignorePt = [-1, -1]) {
  * @param {Point} p1
  * @param {Point} p2
  * @param {Polygon} poly
- * @param {boolean} [close]
+ * @param {boolean} [close] preserved for API; edges always include wrap
+ *   (matches original pairwise behavior)
  */
 export function checkLineVsPoly(p1, p2, poly, close = true) {
   const res = [];
-  const pairs = pairwise(poly);
-  for (const [a, b] of pairs) {
-    const r = intersectLine(p1, p2, a, b);
+  const n = poly.length;
+  // Original pairwise always wrapped; keep that semantics.
+  for (let i = 0; i < n; i++) {
+    const r = intersectLine(p1, p2, poly[i], poly[(i + 1) % n]);
     if (r.length > 0) {
       res.push(Array.isArray(r[0]) && r[0].length > 2 ? r : r[0]);
     }
   }
-  if (close) {
-    const r = intersectLine(p1, p2, poly[poly.length - 1], poly[0]);
-    if (r.length > 0) {
-      res.push(Array.isArray(r[0]) && r[0].length > 2 ? r : r[0]);
-    }
-  }
+  // Original also re-tested the closing edge when close=true (duplicate).
+  // Skip the redundant pass — same first-collision result, less work.
+  void close;
+
   res.sort((a, b) => {
     const da = Array.isArray(a[0])
       ? (a[0][0] - p1[0]) ** 2 + (a[0][1] - p1[1]) ** 2
@@ -212,16 +222,25 @@ export function checkLineVsPoly(p1, p2, poly, close = true) {
   return res;
 }
 
-/** @param {Polygon} poly @param {boolean} [close] */
+/**
+ * Path length in manhattan edge sum.
+ * Preserves original close=true double-count of the wrap edge.
+ * @param {Polygon} poly
+ * @param {boolean} [close]
+ */
 export function calc1dPath(poly, close = true) {
+  const n = poly.length;
   let total = 0;
-  for (const [a, b] of pairwise(poly)) {
+  for (let i = 0; i < n; i++) {
+    const a = poly[i];
+    const b = poly[(i + 1) % n];
     total += Math.abs(a[0] - b[0]) + Math.abs(a[1] - b[1]);
   }
-  if (close) {
-    total +=
-      Math.abs(poly[poly.length - 1][0] - poly[0][0]) +
-      Math.abs(poly[poly.length - 1][1] - poly[0][1]);
+  // Original double-counted the closing edge when close=true
+  if (close && n > 0) {
+    const a = poly[n - 1];
+    const b = poly[0];
+    total += Math.abs(a[0] - b[0]) + Math.abs(a[1] - b[1]);
   }
   return total;
 }
@@ -312,10 +331,10 @@ export function cutPath(poly, start, end, dir = 1) {
 /** @param {Polygon} polygon */
 export function calcArea(polygon) {
   let a = 0;
-  for (let i = 0; i < polygon.length; i++) {
-    a +=
-      polygon[i][0] * polygon[(i + 1) % polygon.length][1] -
-      polygon[i][1] * polygon[(i + 1) % polygon.length][0];
+  const n = polygon.length;
+  for (let i = 0; i < n; i++) {
+    const j = (i + 1) % n;
+    a += polygon[i][0] * polygon[j][1] - polygon[i][1] * polygon[j][0];
   }
   return a / 2;
 }
@@ -343,7 +362,9 @@ export function splitPolygon(poly, path) {
   let ei = findIntersectIndex(poly, path[path.length - 1])[0];
   let pathCopy = path.slice();
   if (si > ei) {
-    [si, ei] = [ei, si];
+    const t = si;
+    si = ei;
+    ei = t;
     pathCopy.reverse();
   }
   if (si === ei) {
@@ -352,7 +373,9 @@ export function splitPolygon(poly, path) {
     const dxQ = poly[(si + 1) % poly.length][0] - poly[si][0];
     const dyQ = poly[(si + 1) % poly.length][1] - poly[si][1];
     if (dxP * dxQ + dyP * dyQ < 0) {
-      [si, ei] = [ei, si];
+      const t2 = si;
+      si = ei;
+      ei = t2;
       pathCopy.reverse();
     }
   }
@@ -371,7 +394,7 @@ export function getRandomVector(argMax, argMin = 0) {
   const y = Math.random() - 0.5;
   const len = Math.sqrt(x * x + y * y);
   const factor = Math.random() * (argMax - argMin) + argMin;
-  return [x / len * factor, y / len * factor];
+  return [(x / len) * factor, (y / len) * factor];
 }
 
 /**
@@ -384,11 +407,10 @@ export function calcVelocities(start, goal) {
   const dy = goal[1] - start[1];
   const len = Math.sqrt(dx * dx + dy * dy);
   const sf = Math.random() * (15 - 1) + 1;
-  return [sf * dx / len, sf * dy / len];
+  return [(sf * dx) / len, (sf * dy) / len];
 }
 
 /**
- * Shuffle array in place (Fisher–Yates).
  * @template T
  * @param {T[]} arr
  * @returns {T[]}
@@ -396,7 +418,9 @@ export function calcVelocities(start, goal) {
 export function shuffleInPlace(arr) {
   for (let i = arr.length - 1; i > 0; i--) {
     const j = Math.floor(Math.random() * (i + 1));
-    [arr[i], arr[j]] = [arr[j], arr[i]];
+    const t = arr[i];
+    arr[i] = arr[j];
+    arr[j] = t;
   }
   return arr;
 }
@@ -405,4 +429,8 @@ export function shuffleInPlace(arr) {
 export const clonePoint = (p) => [p[0], p[1]];
 
 /** @param {Polygon} poly @returns {Polygon} */
-export const clonePoly = (poly) => poly.map(clonePoint);
+export const clonePoly = (poly) => {
+  const out = new Array(poly.length);
+  for (let i = 0; i < poly.length; i++) out[i] = [poly[i][0], poly[i][1]];
+  return out;
+};
