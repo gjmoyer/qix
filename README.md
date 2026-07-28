@@ -2,6 +2,8 @@
 
 A faithful browser port of the Taito arcade classic **QIX** (1981). Single HTML file, no dependencies.
 
+<video controls src="Qix-demo.mov" width="640"></video>
+
 ## Play
 
 Serve the directory with any HTTP server and open in a browser:
