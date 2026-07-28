@@ -93,7 +93,7 @@ var DEAD_RANGE         = 16;
 var DEAD_ANIM_SEGMENTS = 12;
 var DEAD_ANIM_PAUSE    = 2;
 var PERCENT_NEEDED     = 75;
-var MAX_ICONS          = 10;
+var MAX_ICONS = 3;
 var NEW_PLAYFIELD      = [[16,39], [16,239], [240,239], [240,39]];
 var PLAYER_START       = [128,239];
 var ENTRY_CHARS        = "ABCDEFGHIJKLMNOPQRSTUVWXYZ 012345789<.";
@@ -1693,6 +1693,8 @@ document.addEventListener('keydown', function(e) {
     }
     if (e.code === 'Digit5') credit = Math.min(credit + 1, 30);
     if (e.code === 'Digit6') credit = Math.min(credit + 2, 30);
+    if (e.code === 'Digit8') MAX_ICONS = Math.max(3, MAX_ICONS - 1);
+    if (e.code === 'Digit9') MAX_ICONS = Math.min(9, MAX_ICONS + 1);
     e.preventDefault();
 });
 

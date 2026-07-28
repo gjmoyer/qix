@@ -27,6 +27,8 @@ Then open `http://localhost:8000`.
 | 6 | Insert 2 credits |
 | 1 | Start 1-player game |
 | 2 | Start 2-player game |
+| 8 | Decrease starting lives (min 3) |
+| 9 | Increase starting lives (max 9) |
 
 ## Gameplay
 
