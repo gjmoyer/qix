@@ -1577,6 +1577,7 @@ function handleAttractMovement() {
                      function(m){fetch('data/'+m[1]).then(function(r){return r.json()}).then(function(d){var ci={BLUE:BLUE,GREEN:GREEN,RED:RED};d.forEach(function(it){it.color=COLOR_HEX[ci[it.color]]});elemVis[VIS_QIX]=elemMov[VIS_QIX]=true;initQix(currentPlayer,d);});}, LEAVE_LOOP],
     };
 
+    if (drawBuf.length === 0) attractSleep = false;
     if (!attractSleep && !startGameWipe) {
         while (true) {
             var line = nextScriptLine();
