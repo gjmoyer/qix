@@ -354,8 +354,8 @@ function showSprite(sprites, pos) {
     var w = s.width  * SCALE_X;
     var h = s.height * SCALE_Y;
     g.drawImage(s,
-        (pos[0] - s.width  / 2 / SCALE_X) * SCALE_X,
-        (pos[1] - s.height / 2 / SCALE_Y) * SCALE_Y,
+        (pos[0] - s.width  / 2) * SCALE_X,
+        (pos[1] - s.height / 2) * SCALE_Y,
         w, h
     );
 }
@@ -759,6 +759,8 @@ function initAttractMode() {
     playerLives   = [3, 3];
     scores        = [195654, 71280];
     maxQix        = [1, 1];
+    playerCoords  = [[128,239], [128,239]];
+    currentPlayer = 0;
     initQix(0);
     resetPlayfield(0);
     resetSparx(0, PLAYER_START);
@@ -769,6 +771,20 @@ function initAttractMode() {
     attractSleep  = false;
     elemVis       = [false, false, false, false];
     elemMov       = [false, false, false, false];
+    isDead        = false;
+    deadBubbles   = [];
+    killedByQix   = false;
+    pointOfDeath  = [0, 0];
+    fuse          = [0, 0, 0, false];
+    qixRC         = null;
+    qixRCcounter  = 0;
+    qixRCindex    = 0;
+    sparxRespawn       = 0;
+    sparxSuperCounter  = 1;
+    playersPath        = [];
+    oldPolys      = [[], []];
+    oldPolyColors = [[], []];
+    areaPoly      = [0, 0];
 }
 
 function startGameAnim(playerCount) {
@@ -1182,15 +1198,14 @@ function paintStepwisePoly(bucks, inc) {
 // ═══════════════════════════════════════════════════════════
 
 function resetSparx(idx, playerPos) {
-    var pos = playerPos || playerCoords[idx];
     sparxRespawn = 0;
     sparxSuperCounter = sparxSuperSpawn;
-    var halfLen = Math.floor(calc1dPath(playfield[idx]) / 2);
-    var pt = calcVertexFrom1dPath(playfield[idx], pos, halfLen);
+    var cx = (NEW_PLAYFIELD[0][0] + NEW_PLAYFIELD[2][0]) / 2;
+    var cy = NEW_PLAYFIELD[0][1];
     var spd = 1 + Math.floor(level[idx] / 4);
     allSparx = [
-        [pt[0], pt[1], -spd, 0, false, [], []],
-        [pt[0], pt[1],  spd, 0, false, [], []]
+        [cx, cy, -spd, 0, false, [], []],
+        [cx, cy,  spd, 0, false, [], []]
     ];
 }
 
@@ -1541,7 +1556,7 @@ function handleAttractMovement() {
         'TXT':  [/TXT,\s*\(\s*(\d+)\s*,\s*(\d+)\s*\)\s*-\s*\(\s*(\d+),\s*(\d+)\s*\),\s*"(.+)"/,
                  function(m){return [textAttract, m[5], +m[1], +m[2]]}, ADD_TO_BUFFER],
         'CLS':  ['', function(){resetPlayfield()}, DIRECT_CALL],
-        'KILL': ['', function(){killPlayer()}, DIRECT_CALL],
+        'KILL': ['', function(){pointOfDeath = playerCoords[currentPlayer]; killPlayer()}, DIRECT_CALL],
         'DEL':  [/DEL,\s*\(\s*"(.+?)"\s*\)/,
                  function(m){var t=m[1];for(var i=drawBuf.length-1;i>=0;i--)if(drawBuf[i]&&drawBuf[i][0]===textAttract&&drawBuf[i][1]===t)drawBuf.splice(i,1)}, 0],
         'GO':   [/^(GO|FAST|SLOW),\s*\(\s*(\d+)\s*,\s*(\d+)\s*\)/, fnGO, LEAVE_LOOP|ADD_TO_BUFFER],
@@ -1565,6 +1580,7 @@ function handleAttractMovement() {
     if (!attractSleep && !startGameWipe) {
         while (true) {
             var line = nextScriptLine();
+            if (line === null) { initAttractMode(); continue; }
             if (!line || !line.length) continue;
             if (line[0] === '#') continue;
             for (var tid in tokens) {
@@ -1590,9 +1606,9 @@ function handleAttractMovement() {
 }
 
 function nextScriptLine() {
+    if (attractIdx >= attractScript.length) return null;
     var line = attractScript[attractIdx].trim();
     attractIdx++;
-    if (attractIdx >= attractScript.length) initAttractMode();
     return line;
 }
 
@@ -1726,7 +1742,7 @@ document.addEventListener('keyup', function(e) {
 // ═══════════════════════════════════════════════════════════
 
 function paintGame() {
-    if (logoImg) g.drawImage(logoImg, 24*SCALE_X, 4*SCALE_Y, 56*SCALE_X, 20*SCALE_Y);
+    if (logoImg) g.drawImage(logoImg, 24*SCALE_X, 9*SCALE_Y, 60*SCALE_X, 22*SCALE_Y);
     paintScore();
 
     if (gameMode === GM_FILL) {

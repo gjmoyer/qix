@@ -84,7 +84,7 @@ sleep 140 Frames
 TXT, (150, 130)-(198,137), "THE qix"
 sleep 40 Frames
 INIT(sparx)
-WAIT(sparx,240, 71)
+WAIT(sparx,240, 76)
 TXT, (171, 68)-(218, 73), "<SPARX>"
 GO,(193, 208),
 FAST,(193, 183)
