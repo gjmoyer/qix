@@ -1,0 +1,1897 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<title>QIX - HTML5</title>
+<style>
+* { margin: 0; padding: 0; box-sizing: border-box; }
+body { background: #000; display: flex; justify-content: center; align-items: center; height: 100vh; overflow: hidden; }
+canvas { image-rendering: pixelated; }
+</style>
+</head>
+<body>
+<canvas id="c"></canvas>
+<script>
+// ============================================================
+//  QIX - HTML5
+//  A faithful port of the Taito arcade classic
+// ============================================================
+
+(function() {
+
+// ═══════════════════════════════════════════════════════════
+//  CONSTANTS
+// ═══════════════════════════════════════════════════════════
+
+// Screen
+var SCREEN_W    = 1024;
+var SCREEN_H    = 1024;
+var GAME_W      = 256;
+var GAME_H      = 256;
+var SCALE_X     = SCREEN_W / GAME_W;
+var SCALE_Y     = SCREEN_H / GAME_H;
+var TPS         = 60;
+var TICK_MS     = 1000 / TPS;
+var MAX_SKIP    = 5;
+var MAX_TIME    = 2000;
+
+// Color indices & hex values
+var BLACK       = 0;
+var WHITE       = 1;
+var DARKGREY    = 2;
+var YELLOW      = 3;
+var MIDRED      = 4;
+var GREY        = 5;
+var RED         = 6;
+var BLUE        = 7;
+var GREEN       = 8;
+var DARKRED     = 9;
+var CYAN        = 10;
+var COLOR_HEX = [
+    '#000000', '#ffffff', '#494949', '#ffff49', '#d95c4a',
+    '#808080', '#ff4949', '#4949ff', '#49ff49', '#912412', '#007f7f'
+];
+
+// Font & alignment flags
+var FONT_NORMAL   = 0;
+var FONT_LARGE    = 1;
+var FONT_SCORE    = 2;
+var CENTER_X      = 1;
+var CENTER_Y      = 2;
+var CENTER        = 3;
+var NO_BLIT       = 4;
+
+// Move modes
+var MM_GRID       = 0;
+var MM_SLOW       = 1;
+var MM_FAST       = 2;
+var MM_VERTICAL   = 3;
+var MM_HORIZONTAL = 4;
+
+// Game modes
+var GM_GAME            = 0;
+var GM_FILL            = 1;
+var GM_GAMEOVER        = 2;
+var GM_HIGHSCORE       = 3;
+var GM_HIGHSCORE_ENTRY = 4;
+var GM_LEVEL_ADVANCE   = 5;
+var GM_ATTRACT         = 6;
+
+// Element visibility indices
+var VIS_QIX    = 0;
+var VIS_SPARX  = 1;
+var VIS_FUSE   = 2;
+var VIS_STYX   = 3;
+
+// Gameplay constants
+var DEATHRAY_DIST      = 4;
+var NO_OF_DEATHRAYS    = 8;
+var DEATHRAY_PROLONG   = 0.5;
+var BUBBLE_RADIUS      = [2, 4];
+var DEAD_RANGE         = 16;
+var DEAD_ANIM_SEGMENTS = 12;
+var DEAD_ANIM_PAUSE    = 2;
+var PERCENT_NEEDED     = 75;
+var MAX_ICONS          = 10;
+var NEW_PLAYFIELD      = [[16,39], [16,239], [240,239], [240,39]];
+var PLAYER_START       = [128,239];
+var ENTRY_CHARS        = "ABCDEFGHIJKLMNOPQRSTUVWXYZ 012345789<.";
+
+// ═══════════════════════════════════════════════════════════
+//  CANVAS SETUP
+// ═══════════════════════════════════════════════════════════
+
+var canvas = document.getElementById('c');
+canvas.width  = SCREEN_W;
+canvas.height = SCREEN_H;
+var ctx = canvas.getContext('2d');
+
+var gameCanvas = document.createElement('canvas');
+gameCanvas.width  = SCREEN_W;
+gameCanvas.height = SCREEN_H;
+var g = gameCanvas.getContext('2d');
+
+// ═══════════════════════════════════════════════════════════
+//  GAME STATE
+// ═══════════════════════════════════════════════════════════
+
+var frameCounter     = 0;
+var gameMode         = GM_ATTRACT;
+var currentPlayer    = 0;
+var maxPlayer        = 1;
+var playerLives      = [0, 0];
+var scores           = [0, 0];
+var playfield        = [[], []];
+var oldPolys         = [[], []];
+var oldPolyColors    = [[], []];
+var playerCoords     = [[], []];
+var playerSize       = 3;
+var playersPath      = [];
+var moveMode         = [MM_GRID, MM_SLOW];
+var halfFrameRate    = false;
+var splitPoly        = null;
+
+var fireSlow   = false;
+var fireFast   = false;
+var up         = false;
+var down       = false;
+var left       = false;
+var right      = false;
+
+var fuse       = [0, 0, 0, false];
+var fuseSleep  = 1000;
+
+var allSparx   = [];
+var sparxRespawn      = 0;
+var sparxSuperSpawn   = 1;
+var sparxSuperCounter = 1;
+
+var qixCoords         = [[[],[]], [[],[]]];
+var maxQix            = [1, 1];
+var qixSpeed          = [[], []];
+var qixChangeCounter  = 0;
+var qixColorIndex     = [0, 0];
+var qixRC             = null;
+var qixRCindex        = 0;
+var qixRCcounter      = 0;
+
+var isDead            = false;
+var deadCounter       = 0;
+var deadCountDir      = 1;
+var killedByQix       = false;
+var pointOfDeath      = [0, 0];
+var deadBubbles       = [];
+
+var areaPoly          = [0, 0];
+var level             = [1, 1];
+
+var credit            = 0;
+var highscore         = Array.from({length:10}, function() { return [30000, 'QIX']; });
+var newHSEntry        = '...';
+var entryIdx          = 0;
+var entryAccum        = 0;
+var trigUp            = false;
+var trigDown          = false;
+var trigFast          = false;
+
+var polyFillrate      = Math.floor(GAME_W * GAME_H / 256);
+var currentPolyFillrate = polyFillrate;
+var polyFillColorIdx  = 0;
+var pixelAmount       = 0;
+var buckets           = [];
+var freezeTime        = 0;
+
+var elemVis           = [false, false, false, false];
+var elemMov           = [false, false, false, false];
+var attractScript     = [];
+var attractIdx        = 0;
+var attractSleep      = false;
+var drawBuf           = [];
+var startGameWipe     = 0;
+
+// Audio state
+var audioCtx          = null;
+var soundBuffers      = {};
+var soundRaw          = {};
+var currentSound      = '';
+var currentSource     = null;
+var hasAudio          = true;
+var userInteracted    = false;
+
+// Resources
+var fontSmall, fontLarge, fontScore;
+var logoImg, gameOverImg, liveW, liveR;
+var fuseSprites       = [];
+var sparxSprites      = [];
+var superSparxSprites = [];
+
+// Timer
+var nextGameTick = 0;
+var oneSecTick   = 0;
+var lastTime     = 0;
+
+// Paint helper properties
+paintGame.waitCounter = -1;
+paintGame.startTime   = -1;
+
+// ═══════════════════════════════════════════════════════════
+//  AUDIO
+// ═══════════════════════════════════════════════════════════
+
+function audioGetContext() {
+    if (!userInteracted) return null;
+    if (!audioCtx) {
+        try { audioCtx = new (window.AudioContext || window.webkitAudioContext)(); }
+        catch(e) { hasAudio = false; return null; }
+    }
+    if (audioCtx.state === 'suspended') audioCtx.resume();
+    return audioCtx;
+}
+
+function audioEnsureDecoded(name) {
+    if (soundBuffers[name]) return Promise.resolve(soundBuffers[name]);
+    if (!soundRaw[name]) return Promise.reject();
+    var ctx = audioGetContext();
+    if (!ctx) return Promise.reject();
+    return ctx.decodeAudioData(soundRaw[name].slice(0)).then(function(buf) {
+        soundBuffers[name] = buf;
+        return buf;
+    });
+}
+
+function audioLoadFile(name) {
+    return fetch('data/sfx/qix_' + name + '.wav')
+        .then(function(r) { return r.arrayBuffer(); })
+        .then(function(buf) { soundRaw[name] = buf; })
+        .catch(function() { hasAudio = false; });
+}
+
+function playSound(name, repeat) {
+    if (repeat === undefined) repeat = -1;
+    if (!hasAudio || !soundRaw[name]) return;
+    audioEnsureDecoded(name).then(function() {
+        if (name !== currentSound) {
+            if (currentSource) { try { currentSource.stop(); } catch(e) {} }
+            currentSound = name;
+            if (name && !(name === 'background' && gameMode === GM_ATTRACT)) {
+                var ctx = audioGetContext();
+                if (!ctx) return;
+                currentSource = ctx.createBufferSource();
+                currentSource.buffer = soundBuffers[name];
+                currentSource.loop = (repeat === -1);
+                currentSource.connect(ctx.destination);
+                currentSource.start();
+            }
+        }
+    }).catch(function() {});
+}
+
+function stopSound() {
+    if (currentSource) { try { currentSource.stop(); } catch(e) {} }
+    currentSource = null;
+    currentSound  = '';
+}
+
+// ═══════════════════════════════════════════════════════════
+//  IMAGE LOADING
+// ═══════════════════════════════════════════════════════════
+
+function loadImage(path) {
+    return new Promise(function(resolve, reject) {
+        var img = new Image();
+        img.onload  = function() { resolve(img); };
+        img.onerror = reject;
+        img.src = path;
+    });
+}
+
+// ═══════════════════════════════════════════════════════════
+//  DRAWING FUNCTIONS
+// ═══════════════════════════════════════════════════════════
+
+function drawLine(p1, p2, color) {
+    g.strokeStyle = color;
+    g.lineWidth   = 1;
+    g.beginPath();
+    g.moveTo(p1[0] * SCALE_X, p1[1] * SCALE_Y);
+    g.lineTo(p2[0] * SCALE_X, p2[1] * SCALE_Y);
+    g.stroke();
+}
+
+function drawRect(p1, p2, color) {
+    g.fillStyle = color;
+    g.fillRect(
+        p1[0] * SCALE_X,
+        p1[1] * SCALE_Y,
+        (p2[0] - p1[0]) * SCALE_X,
+        (p2[1] - p1[1]) * SCALE_Y
+    );
+}
+
+function drawList(lst, color, closed) {
+    if (closed === undefined) closed = true;
+    var lim = closed ? lst.length : lst.length - 1;
+    for (var i = 0; i < lim; i++) drawLine(lst[i], lst[(i+1) % lst.length], color);
+}
+
+function fillPoly(lst, color) {
+    if (lst.length < 3) return;
+    g.fillStyle = color;
+    g.beginPath();
+    g.moveTo(lst[0][0] * SCALE_X, lst[0][1] * SCALE_Y);
+    for (var i = 1; i < lst.length; i++) g.lineTo(lst[i][0] * SCALE_X, lst[i][1] * SCALE_Y);
+    g.closePath();
+    g.fill();
+}
+
+function printAt(text, x, y, txtColor, centerFlags, useFont) {
+    txtColor    = (txtColor    !== undefined) ? txtColor    : COLOR_HEX[YELLOW];
+    centerFlags = (centerFlags !== undefined) ? centerFlags : 0;
+    useFont     = (useFont     !== undefined) ? useFont     : FONT_NORMAL;
+
+    var f = (useFont === FONT_LARGE) ? fontLarge :
+            (useFont === FONT_SCORE) ? fontScore :
+            fontSmall;
+    g.fillStyle = txtColor;
+    g.font      = f;
+
+    var m = g.measureText(text);
+    var w = m.width;
+    var h = g.measureText('M').width * 1.5;
+    var xc = x, yc = y;
+    if (centerFlags & CENTER_X) xc = (SCREEN_W - w) / 2 / SCALE_X;
+    if (centerFlags & CENTER_Y) yc = (SCREEN_H - h) / 2 / SCALE_Y;
+    if (centerFlags === NO_BLIT) return [w, h];
+
+    g.fillText(text, xc * SCALE_X, yc * SCALE_Y + h);
+    return [w, h];
+}
+
+function showSprite(sprites, pos) {
+    var s = sprites[Math.floor(Math.random() * sprites.length)];
+    if (!s) return;
+    var w = s.width  * SCALE_X;
+    var h = s.height * SCALE_Y;
+    g.drawImage(s,
+        (pos[0] - s.width  / 2 / SCALE_X) * SCALE_X,
+        (pos[1] - s.height / 2 / SCALE_Y) * SCALE_Y,
+        w, h
+    );
+}
+
+// ═══════════════════════════════════════════════════════════
+//  PAINT FUNCTIONS
+// ═══════════════════════════════════════════════════════════
+
+function paintPlayfield() {
+    var p = currentPlayer;
+    for (var i = 0; i < oldPolys[p].length; i++) fillPoly(oldPolys[p][i], oldPolyColors[p][i]);
+    for (var j = 0; j < oldPolys[p].length; j++) drawList(oldPolys[p][j], COLOR_HEX[WHITE]);
+    drawList(playfield[p], COLOR_HEX[WHITE]);
+}
+
+function paintScore() {
+    printAt(highscore[0][0] + '  ' + highscore[0][1],
+        0, 2, COLOR_HEX[YELLOW], CENTER_X, FONT_NORMAL);
+    for (var i = 0; i < maxPlayer; i++) {
+        var dim = printAt(String(scores[i]), 0, 0, COLOR_HEX[WHITE], NO_BLIT, FONT_SCORE);
+        printAt(String(scores[i]), 232 - dim[0] / SCALE_X, 5 + i * 11, COLOR_HEX[WHITE], 0, FONT_SCORE);
+    }
+    var x1 = Math.min(17 + 3 * sparxRespawn, GAME_W / 2);
+    var x2 = Math.max(238 - 3 * sparxRespawn, GAME_W / 2);
+    if (x1 < x2) drawRect([x1, 33], [x2, 34], COLOR_HEX[MIDRED]);
+}
+
+function paintClaimedAndLives() {
+    printAt('CLAIMED', 0, 11, COLOR_HEX[YELLOW], CENTER_X);
+    printAt(areaPoly[currentPlayer] + '%  ' + PERCENT_NEEDED + '%',
+        0, 18, COLOR_HEX[YELLOW], CENTER_X);
+    for (var pl = 0; pl < maxPlayer; pl++) {
+        for (var i = 0; i < MAX_ICONS; i++) {
+            var sx = 234 + Math.floor(i / 3) * 4;
+            var sy = 14 + 11 * pl + (i % 3) * 4;
+            var img = (playerLives[pl] === MAX_ICONS - i) ? liveW : liveR;
+            g.drawImage(img, sx * SCALE_X, sy * SCALE_Y,
+                img.width * SCALE_X, img.height * SCALE_Y);
+        }
+    }
+}
+
+function paintPlayer() {
+    if (!elemVis[VIS_STYX]) return;
+    if (isDead) { deathAnim(); return; }
+    var pos = playerCoords[currentPlayer];
+    var diamond = [
+        [pos[0] - playerSize, pos[1]],
+        [pos[0], pos[1] + playerSize],
+        [pos[0] + playerSize, pos[1]],
+        [pos[0], pos[1] - playerSize]
+    ];
+    drawList(diamond, COLOR_HEX[RED]);
+    if (SCALE_X > 1)
+        drawRect([pos[0]-1, pos[1]-1], [pos[0]+1, pos[1]+1], COLOR_HEX[WHITE]);
+    else
+        drawRect(pos, [pos[0]+1, pos[1]+1], COLOR_HEX[WHITE]);
+}
+
+function paintPlayerPath() {
+    var col = (moveMode[1] === MM_FAST) ? CYAN : DARKRED;
+    var fs = findIntersectIndex(playersPath, [fuse[0], fuse[1]], false);
+    var fi = fs.length ? fs[0] + 1 : 0;
+    drawList(playersPath.slice(0, fi), COLOR_HEX[DARKGREY], false);
+    drawList(playersPath.slice(fi),    COLOR_HEX[col], false);
+    if (fi > 0 && fi < playersPath.length) {
+        drawLine(playersPath[fi-1], [fuse[0], fuse[1]], COLOR_HEX[DARKGREY]);
+        drawLine([fuse[0], fuse[1]], playersPath[fi], COLOR_HEX[col]);
+    }
+    if (fuse[3] && elemVis[VIS_FUSE]) showSprite(fuseSprites, [fuse[0], fuse[1]]);
+}
+
+function paintSparx() {
+    if (!elemVis[VIS_SPARX]) return;
+    for (var i = 0; i < allSparx.length; i++) {
+        var s = allSparx[i];
+        var sprites = s[3] ? superSparxSprites : sparxSprites;
+        showSprite(sprites, [s[0], s[1]]);
+    }
+}
+
+function paintQix() {
+    if (!elemVis[VIS_QIX]) return;
+    for (var q = 0; q < maxQix[currentPlayer]; q++) {
+        var lines = qixCoords[currentPlayer][q];
+        for (var i = 0; i < lines.length; i++) {
+            drawList([[lines[i][0], lines[i][1]], [lines[i][2], lines[i][3]]], lines[i][4], false);
+        }
+    }
+}
+
+function paintHighscore() {
+    printAt('qix KICKERS', 84, 60, COLOR_HEX[WHITE], CENTER_X, FONT_LARGE);
+    printAt('SCORE',       59, 90, COLOR_HEX[WHITE], 0,        FONT_LARGE);
+    printAt('INITIALS',   147, 90, COLOR_HEX[WHITE], 0,        FONT_LARGE);
+    for (var i = 0; i < 10; i++) {
+        var pts = highscore[i][0], inits = highscore[i][1];
+        var dim = printAt(String(pts), 86, 109 + i * 7, COLOR_HEX[YELLOW], NO_BLIT);
+        printAt(String(pts), 100 - dim[0] / SCALE_X, 109 + i * 7, COLOR_HEX[YELLOW]);
+        printAt(inits, 168, 109 + i * 7, COLOR_HEX[YELLOW]);
+    }
+}
+
+function paintHighscoreEntry() {
+    paintHighscore();
+    printAt('SIGN UP',                  104,  72);
+    printAt('MOVE JOYSTICK UP OR DOWN',  48, 216);
+    printAt('PRESS FAST TO ENTER',       66, 226);
+    printAt(newHSEntry,                 116, 196, COLOR_HEX[WHITE], 0, FONT_LARGE);
+}
+
+// ═══════════════════════════════════════════════════════════
+//  VECTOR MATH
+// ═══════════════════════════════════════════════════════════
+
+function vecAdd(a, b) { return [a[0] + b[0], a[1] + b[1]]; }
+function vecSub(a, b) { return [a[0] - b[0], a[1] - b[1]]; }
+function vecEq(a, b, eps) {
+    eps = eps || 0.00001;
+    return (a[0]-b[0])*(a[0]-b[0]) + (a[1]-b[1])*(a[1]-b[1]) < eps;
+}
+function vecSign(n) { return n ? (n > 0 ? 1 : -1) : 1; }
+function pairwise(arr) {
+    var res = [];
+    for (var i = 0; i < arr.length; i++) res.push([arr[i], arr[(i+1) % arr.length]]);
+    return res;
+}
+
+// ─── line intersection ───
+
+function intersectLine(p1, p2, p3, p4, strict) {
+    strict = strict || false;
+    var d1x = p2[0] - p1[0], d1y = p2[1] - p1[1];
+    var d2x = p4[0] - p3[0], d2y = p4[1] - p3[1];
+    var det = d1x * d2y - d2x * d1y;
+
+    if (det === 0) {
+        // parallel or collinear
+        var d3x = p3[0] - p1[0], d3y = p3[1] - p1[1];
+        var d4x = p4[0] - p2[0], d4y = p4[1] - p2[1];
+        if (d1x*d3y - d3x*d1y === 0 && d2x*d4y - d4x*d2y === 0) {
+            var t1 = 2, t2 = 2;
+            if (d1x !== 0)      { t1 = (p3[0]-p1[0]) / d1x; t2 = (p4[0]-p1[0]) / d1x; }
+            else if (d1y !== 0) { t1 = (p3[1]-p1[1]) / d1y; t2 = (p4[1]-p1[1]) / d1y; }
+            else if (d2x !== 0) { t1 = (p1[0]-p3[0]) / d2x; t2 = (p2[0]-p3[0]) / d2x; }
+            else if (d2y !== 0) { t1 = (p1[1]-p3[1]) / d2y; t2 = (p2[1]-p3[1]) / d2y; }
+            else { if (p1[0]===p3[0] && p1[1]===p3[1]) return [p1]; }
+            if (Math.min(t1,t2) <= 1 && Math.max(t1,t2) >= 0) {
+                var ta = Math.max(Math.min(t1,t2), 0);
+                var tb = Math.min(Math.max(t1,t2), 1);
+                var ra = [p1[0]+ta*d1x, p1[1]+ta*d1y];
+                var rb = [p1[0]+tb*d1x, p1[1]+tb*d1y];
+                return vecEq(ra, rb) ? [ra] : [ra, rb];
+            }
+        }
+        return [];
+    }
+
+    var s = (d2x*(p1[1]-p3[1]) - d2y*(p1[0]-p3[0])) / det;
+    var t = (d1x*(p1[1]-p3[1]) - d1y*(p1[0]-p3[0])) / det;
+    var inRange = strict
+        ? function(v) { return v >= 0 && v < 1; }
+        : function(v) { return v >= 0 && v <= 1; };
+    if (inRange(s) && inRange(t)) return [[p3[0]+t*d2x, p3[1]+t*d2y]];
+    return [];
+}
+
+// ─── point in polygon ───
+
+function isInside(polygon, candidate, strict) {
+    if (strict === undefined) strict = true;
+    var onLine = false;
+    for (var i = 0; i < polygon.length; i++) {
+        if (intersectLine(polygon[i], polygon[(i+1)%polygon.length], candidate, candidate, true).length)
+            onLine = true;
+    }
+    if (onLine) return !strict;
+
+    var minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity;
+    for (var j = 0; j < polygon.length; j++) {
+        var v = polygon[j];
+        maxX = Math.max(maxX, v[0]); minX = Math.min(minX, v[0]);
+        maxY = Math.max(maxY, v[1]); minY = Math.min(minY, v[1]);
+    }
+    var outside = [maxX + (maxX - minX), maxY + (maxY - minY)];
+    var count = 0;
+    for (var k = 0; k < polygon.length; k++) {
+        if (intersectLine(polygon[k], polygon[(k+1)%polygon.length], outside, candidate, true).length)
+            count++;
+    }
+    return count % 2 === 1;
+}
+
+// ─── geometry helpers ───
+
+function findIntersectIndex(poly, pt, close) {
+    if (close === undefined) close = true;
+    var res = [], lim = close ? poly.length : poly.length - 1;
+    for (var i = 0; i < lim; i++) {
+        var j = (i + 1) % poly.length;
+        if (Math.min(poly[i][0],poly[j][0]) <= pt[0] && pt[0] <= Math.max(poly[i][0],poly[j][0])
+         && Math.min(poly[i][1],poly[j][1]) <= pt[1] && pt[1] <= Math.max(poly[i][1],poly[j][1]))
+            res.push(i);
+    }
+    return res;
+}
+
+function getFirstCollision(collisions, ignorePt) {
+    if (ignorePt === undefined) ignorePt = [-1, -1];
+    for (var ci = 0; ci < collisions.length; ci++) {
+        var c = collisions[ci];
+        if (Array.isArray(c[0]) && typeof c[0][0] === 'number') {
+            for (var vi = 0; vi < c.length; vi++)
+                if (!vecEq(c[vi], ignorePt)) return c[vi];
+        } else if (typeof c[0] === 'number') {
+            if (!vecEq(c, ignorePt)) return c;
+        }
+    }
+    return ignorePt;
+}
+
+function checkLineVsPoly(p1, p2, poly, close) {
+    if (close === undefined) close = true;
+    var res = [], pairs = pairwise(poly);
+    for (var i = 0; i < pairs.length; i++) {
+        var r = intersectLine(p1, p2, pairs[i][0], pairs[i][1]);
+        if (r.length > 0) res.push((Array.isArray(r[0]) && r[0].length > 2) ? r : r[0]);
+    }
+    if (close) {
+        var r = intersectLine(p1, p2, poly[poly.length-1], poly[0]);
+        if (r.length > 0) res.push((Array.isArray(r[0]) && r[0].length > 2) ? r : r[0]);
+    }
+    res.sort(function(a, b) {
+        var da = Array.isArray(a[0])
+            ? (a[0][0]-p1[0])*(a[0][0]-p1[0]) + (a[0][1]-p1[1])*(a[0][1]-p1[1])
+            : (a[0]-p1[0])*(a[0]-p1[0]) + (a[1]-p1[1])*(a[1]-p1[1]);
+        var db = Array.isArray(b[0])
+            ? (b[0][0]-p1[0])*(b[0][0]-p1[0]) + (b[0][1]-p1[1])*(b[0][1]-p1[1])
+            : (b[0]-p1[0])*(b[0]-p1[0]) + (b[1]-p1[1])*(b[1]-p1[1]);
+        return da - db;
+    });
+    return res;
+}
+
+function calc1dPath(poly, close) {
+    if (close === undefined) close = true;
+    var total = 0, pairs = pairwise(poly);
+    for (var i = 0; i < pairs.length; i++)
+        total += Math.abs(pairs[i][0][0]-pairs[i][1][0]) + Math.abs(pairs[i][0][1]-pairs[i][1][1]);
+    if (close)
+        total += Math.abs(poly[poly.length-1][0]-poly[0][0])
+               + Math.abs(poly[poly.length-1][1]-poly[0][1]);
+    return total;
+}
+
+function calcVertexFrom1dPath(poly, startVertex, offset, close) {
+    if (close === undefined) close = true;
+    var ret = [startVertex[0], startVertex[1]];
+    var idx = findIntersectIndex(poly, startVertex, close);
+    if (!idx.length) return ret;
+
+    var dir = Math.sign(offset);
+    var i   = idx[idx.length-1];
+    var p1  = startVertex;
+    if (offset < 0) { i = (i + 1) % poly.length; offset = -offset; }
+
+    while (offset > 0) {
+        var i2 = (i + dir + poly.length) % poly.length;
+        var p2 = poly[i2];
+        var segLen = Math.abs(p2[0]-p1[0]) + Math.abs(p2[1]-p1[1]);
+
+        if (segLen < offset) {
+            offset -= segLen; i = i2; p1 = poly[i];
+            if (!close && i2 === poly.length-1) {
+                ret[0] = p2[0]; ret[1] = p2[1]; offset = 0;
+            }
+        } else {
+            var ddx = p2[0] - p1[0], ddy = p2[1] - p1[1];
+            var fx = Math.min(Math.abs(ddx), 1); if (ddx < 0) fx = -fx;
+            var fy = Math.min(Math.abs(ddy), 1); if (ddy < 0) fy = -fy;
+            ret[0] = p1[0] + offset * fx;
+            ret[1] = p1[1] + offset * fy;
+            offset = 0;
+        }
+    }
+    return ret;
+}
+
+function cutPath(poly, start, end, dir) {
+    if (dir === undefined) dir = 1;
+    var si = findIntersectIndex(poly, start, true)[0];
+    var ei = findIntersectIndex(poly, end, true)[0];
+    if (si === undefined || ei === undefined) return [];
+    if (si === ei) return [start, end];
+
+    var ei2 = ei, si2 = si;
+    if (dir >= 0) {
+        dir = 1;
+        while (ei2 <= si2) ei2 += poly.length;
+        si2 += 1; ei2 += 1;
+    } else {
+        dir = -1;
+        while (ei2 >= si2) ei2 -= poly.length;
+    }
+    var res = [start];
+    for (var j = si2; (dir > 0 ? j < ei2 : j > ei2); j += dir)
+        res.push(poly[(j + poly.length) % poly.length]);
+    res.push(end);
+    return res;
+}
+
+function calcArea(polygon) {
+    var a = 0;
+    for (var i = 0; i < polygon.length; i++)
+        a += polygon[i][0]*polygon[(i+1)%polygon.length][1]
+           - polygon[i][1]*polygon[(i+1)%polygon.length][0];
+    return a / 2;
+}
+
+function removeDoubleVertex(polygon) {
+    for (var i = polygon.length-1; i > 0; i--)
+        if (polygon[i][0] === polygon[i-1][0] && polygon[i][1] === polygon[i-1][1])
+            polygon.splice(i, 1);
+    return polygon;
+}
+
+function splitPolygon(poly, path) {
+    var si = findIntersectIndex(poly, path[0])[0];
+    var ei = findIntersectIndex(poly, path[path.length-1])[0];
+    if (si > ei) { var t = si; si = ei; ei = t; path.reverse(); }
+    if (si === ei) {
+        var dxP = path[path.length-1][0] - path[0][0];
+        var dyP = path[path.length-1][1] - path[0][1];
+        var dxQ = poly[(si+1)%poly.length][0] - poly[si][0];
+        var dyQ = poly[(si+1)%poly.length][1] - poly[si][1];
+        if (dxP*dxQ + dyP*dyQ < 0) { var t2 = si; si = ei; ei = t2; path.reverse(); }
+    }
+    var seg1 = poly.slice(0, si+1);
+    var seg2 = poly.slice(si+1, ei+1);
+    var seg3 = poly.slice(ei+1);
+    return [
+        removeDoubleVertex(seg1.concat(path).concat(seg3)),
+        removeDoubleVertex(path.slice().reverse().concat(seg2))
+    ];
+}
+
+// ═══════════════════════════════════════════════════════════
+//  GAME MODES
+// ═══════════════════════════════════════════════════════════
+
+function setGameMode(mode) {
+    gameMode = mode;
+    paintGame.waitCounter = -1;
+    paintGame.startTime   = -1;
+}
+
+function resetPlayfield(idx) {
+    if (idx === undefined || idx < 0) idx = currentPlayer;
+    playfield[idx] = NEW_PLAYFIELD.map(function(p) { return [p[0], p[1]]; });
+    oldPolys[idx] = []; oldPolyColors[idx] = []; playersPath = [];
+}
+
+function initLevel(idx) {
+    resetPlayfield(idx);
+    playerCoords[idx] = [PLAYER_START[0], PLAYER_START[1]];
+    resetSparx(idx);
+    areaPoly[idx] = 0;
+    moveMode = [MM_GRID, MM_SLOW];
+    stopSound();
+    if (level[idx] > 2) { maxQix[idx] = 2; initQix(idx); }
+}
+
+function reset(numPlayers) {
+    maxPlayer      = numPlayers;
+    currentPlayer  = 0;
+    credit        -= numPlayers;
+    level          = [1, 1];
+    moveMode       = [MM_GRID, MM_SLOW];
+    fuse           = [0, 0, 0, false];
+    scores         = [0, 0];
+    maxQix         = [1, 1];
+    qixCoords      = [[[],[]], [[],[]]];
+    playerLives    = [MAX_ICONS, MAX_ICONS];
+    for (var i = 0; i < numPlayers; i++) { initQix(i); initLevel(i); }
+    setGameMode(GM_GAME);
+    enterFillPoly.oldMode = GM_GAME;
+    trigUp = trigDown = trigFast = false;
+    fireSlow = fireFast = up = down = left = right = false;
+    isDead = false;
+    deadCounter = calcMaxExplodingLineSteps();
+    deadCountDir = -1;
+    isDead = true;
+    elemVis = [true, true, true, true];
+    elemMov = [true, true, true, true];
+    playSound('spawn', 0);
+}
+
+function initAttractMode() {
+    drawBuf       = [];
+    maxPlayer     = 2;
+    playerLives   = [3, 3];
+    scores        = [195654, 71280];
+    maxQix        = [1, 1];
+    initQix(0);
+    resetPlayfield(0);
+    resetSparx(0, PLAYER_START);
+    moveMode      = [MM_GRID, 0];
+    setGameMode(GM_ATTRACT);
+    enterFillPoly.oldMode = GM_ATTRACT;
+    attractIdx    = 0;
+    attractSleep  = false;
+    elemVis       = [false, false, false, false];
+    elemMov       = [false, false, false, false];
+}
+
+function startGameAnim(playerCount) {
+    elemMov       = [false, false, false, false];
+    startGameWipe = playerCount;
+    drawBuf.push([paintWipe, 'right', 15 * TICK_MS, getTime(), 0, 0, true]);
+}
+
+function getTime() {
+    return frameCounter * TICK_MS;
+}
+
+enterFillPoly.oldMode = GM_GAME;
+
+// ═══════════════════════════════════════════════════════════
+//  DEATH ANIMATION
+// ═══════════════════════════════════════════════════════════
+
+function calcMaxExplodingLineSteps() {
+    var p  = playerCoords[currentPlayer];
+    var mp = Math.max(
+        Math.min(p[0], p[1]),
+        Math.min(p[1], GAME_W - p[0]),
+        Math.min(GAME_H - p[1], GAME_W - p[0]),
+        Math.min(GAME_H - p[1], p[0])
+    );
+    var s = mp / DEATHRAY_DIST + NO_OF_DEATHRAYS;
+    s += s * DEATHRAY_PROLONG / DEATHRAY_DIST;
+    return TICK_MS * 3 * s;
+}
+
+function generateLines(center, width) {
+    var lines = [];
+    for (var x = 0; x < width; x++) lines.push([vecAdd(center, [x, -width]), vecAdd(center, [-x, width])]);
+    for (var y = -width; y < width; y++) lines.push([vecAdd(center, [width, y]), vecAdd(center, [-width, -y])]);
+    for (var x = width; x > 0; x--) lines.push([vecAdd(center, [x, width]), vecAdd(center, [-x, -width])]);
+    for (var i = lines.length-1; i > 0; i--) {
+        var j = Math.floor(Math.random() * (i+1));
+        var t = lines[i]; lines[i] = lines[j]; lines[j] = t;
+    }
+    return lines;
+}
+
+function killPlayer(qixKill) {
+    if (qixKill === undefined) qixKill = true;
+    playSound('kill', 0);
+    isDead       = true;
+    deadCountDir = 1;
+    killedByQix  = qixKill;
+    if (qixKill) {
+        deadBubbles = [];
+        var idx = 0;
+        if (vecEq(pointOfDeath, playerCoords[currentPlayer])) {
+            var lines1 = generateLines(playerCoords[currentPlayer], BUBBLE_RADIUS[1]);
+            deadBubbles.push([playerCoords[currentPlayer], BUBBLE_RADIUS[1], 1, lines1]);
+            deadBubbles.push([playerCoords[currentPlayer], BUBBLE_RADIUS[0], 1, lines1]);
+            idx++;
+        }
+        for (var b = idx; b < 3; b++) {
+            var cx = Math.floor(pointOfDeath[0] + (Math.random()-0.5)*2*DEAD_RANGE);
+            var cy = Math.floor(pointOfDeath[1] + (Math.random()-0.5)*2*DEAD_RANGE);
+            var lines2 = generateLines([cx, cy], BUBBLE_RADIUS[1]);
+            deadBubbles.push([[cx,cy], BUBBLE_RADIUS[1], 1, lines2]);
+            deadBubbles.push([[cx,cy], BUBBLE_RADIUS[0], 1, lines2]);
+        }
+    }
+}
+
+function deathAnim() {
+    var maxCount = calcMaxExplodingLineSteps();
+    var iEnd     = Math.floor(deadCounter / TICK_MS);
+
+    if (killedByQix) {
+        drawRect(vecAdd(pointOfDeath, [-1,-1]), vecAdd(pointOfDeath, [1,1]), COLOR_HEX[WHITE]);
+        var phase = Math.min(deadCounter / maxCount, 1) * DEAD_ANIM_SEGMENTS;
+        for (var b = 1; b <= deadBubbles.length; b++) {
+            if (phase > b + 1) {
+                var c = deadBubbles[b-1][0], r = deadBubbles[b-1][1];
+                g.fillStyle = COLOR_HEX[WHITE]; g.beginPath();
+                g.ellipse(c[0]*SCALE_X, c[1]*SCALE_Y, r*SCALE_X, r*SCALE_Y, 0, 0, Math.PI*2);
+                g.fill();
+            }
+        }
+        if (phase > 6 + DEAD_ANIM_PAUSE && deadBubbles.length) {
+            var drawN = Math.floor(
+                (phase - (6 + DEAD_ANIM_PAUSE)) /
+                (DEAD_ANIM_SEGMENTS - 6 - DEAD_ANIM_PAUSE) *
+                deadBubbles[0][3].length
+            );
+            for (var i = 0; i < drawN; i++)
+                for (var b2 = 0; b2 < 3; b2++)
+                    drawLine(deadBubbles[2*b2][3][i][0], deadBubbles[2*b2][3][i][1], '#000000');
+        }
+    }
+
+    var iStart = iEnd < 10 ? 1 : iEnd - NO_OF_DEATHRAYS;
+    for (var i = iStart; i < iEnd; i++) {
+        var dirs = [[1,1],[-1,-1],[-1,1],[1,-1]];
+        for (var di = 0; di < dirs.length; di++) {
+            var d1 = dirs[di][0], d2 = dirs[di][1];
+            var pe = [
+                playerCoords[currentPlayer][0] + d1 * i * DEATHRAY_DIST,
+                playerCoords[currentPlayer][1] + d2 * i * DEATHRAY_DIST
+            ];
+            var p1 = [pe[0] - DEATHRAY_PROLONG*d1*i, pe[1] + DEATHRAY_PROLONG*d2*i];
+            var p2 = [pe[0] + DEATHRAY_PROLONG*d1*i, pe[1] - DEATHRAY_PROLONG*d2*i];
+            drawLine(p1, p2, '#ffffff');
+        }
+    }
+
+    if (deadCounter > maxCount && gameMode !== GM_ATTRACT) {
+        revivePlayer();
+        killedByQix  = false;
+        deadCounter  = calcMaxExplodingLineSteps();
+    }
+}
+
+function revivePlayer() {
+    if (playerLives[currentPlayer] > 0) {
+        playerLives[currentPlayer]--;
+        resetPlayerPos();
+    }
+    if (gameMode !== GM_ATTRACT) currentPlayer = (currentPlayer + 1) % maxPlayer;
+    if (playerLives[currentPlayer] > 0) {
+        deadCountDir = -1;
+        resetPlayerPos();
+        playSound('spawn', 0);
+        resetSparx(currentPlayer);
+    } else {
+        currentPlayer = (currentPlayer + 1) % maxPlayer;
+        setGameMode(GM_GAMEOVER);
+    }
+}
+
+function resetPlayerPos() {
+    if (playersPath.length) {
+        playerCoords[currentPlayer] = playersPath[0];
+        playersPath = [];
+        moveMode[0] = MM_GRID;
+        fuse[3] = false;
+    }
+}
+
+// ═══════════════════════════════════════════════════════════
+//  PLAYER MOVEMENT
+// ═══════════════════════════════════════════════════════════
+
+function movePlayer(movement) {
+    halfFrameRate = false;
+    if (movement[0] === 0 && movement[1] === 0) return playerCoords[currentPlayer];
+    if (moveMode[0] !== MM_GRID && moveMode[1] === MM_SLOW && frameCounter % 2 === 1) {
+        halfFrameRate = true;
+        return playerCoords[currentPlayer];
+    }
+
+    var possibleMove = [];
+    if (moveMode[0] === MM_GRID)
+        possibleMove = findIntersectIndex(playfield[currentPlayer], playerCoords[currentPlayer]);
+
+    var candidate = vecAdd(playerCoords[currentPlayer], movement);
+
+    if (possibleMove.length > 0) {
+        var newResult = findIntersectIndex(playfield[currentPlayer], candidate);
+        var intersect = [];
+        for (var pi = 0; pi < possibleMove.length; pi++)
+            if (newResult.indexOf(possibleMove[pi]) >= 0) intersect.push(possibleMove[pi]);
+
+        if (!intersect.length) {
+            var shortCandidate = [playerCoords[currentPlayer][0], playerCoords[currentPlayer][1]];
+            if (movement[0]) shortCandidate[0] += Math.sign(movement[0]);
+            if (movement[1]) shortCandidate[1] += Math.sign(movement[1]);
+
+            if (isInside(playfield[currentPlayer], shortCandidate, true) && (fireSlow || fireFast)) {
+                moveMode[0] = MM_HORIZONTAL;
+                if (movement[0] === 0) moveMode[0] = MM_VERTICAL;
+                moveMode[1] = fireSlow ? MM_SLOW : MM_FAST;
+                var collision = checkLineVsPoly(
+                    playerCoords[currentPlayer], shortCandidate,
+                    playfield[currentPlayer], true);
+                var startPoint = getFirstCollision(collision, playerCoords[currentPlayer]);
+                playersPath = [startPoint, startPoint];
+                fuse = [startPoint[0], startPoint[1], 0, false];
+                possibleMove = [];
+            } else {
+                var plen = playfield[currentPlayer].length;
+                var tmp = [playfield[currentPlayer][(possibleMove[0]-1+plen)%plen]];
+                for (var mi = 0; mi < possibleMove.length; mi++)
+                    tmp.push(playfield[currentPlayer][possibleMove[mi]]);
+                tmp.push(playfield[currentPlayer][(possibleMove[possibleMove.length-1]+1)%plen]);
+                candidate = getFirstCollision(
+                    checkLineVsPoly(playerCoords[currentPlayer], candidate, tmp, false),
+                    playerCoords[currentPlayer]);
+            }
+        }
+
+        if (moveMode[0] === MM_GRID) {
+            var dpCCW = cutPath(playfield[currentPlayer], playerCoords[currentPlayer], candidate, 1);
+            var dpCW  = cutPath(playfield[currentPlayer], playerCoords[currentPlayer], candidate, -1);
+            var deltaPath = calc1dPath(dpCCW, false) > calc1dPath(dpCW, false) ? dpCW : dpCCW;
+            for (var si = 0; si < allSparx.length; si++) {
+                var s = allSparx[si];
+                if (findIntersectIndex(deltaPath, [s[0],s[1]], false).length) {
+                    killPlayer(false);
+                    break;
+                }
+            }
+        }
+    }
+
+    if (!possibleMove.length) {
+        if (fireSlow || fireFast) {
+            fuse[3] = false;
+            var oldMoveMode = moveMode[0];
+            if (movement[0] !== 0)       { moveMode[0] = MM_HORIZONTAL; movement[1] = 0; }
+            else if (movement[1] !== 0)  moveMode[0] = MM_VERTICAL;
+            candidate = vecAdd(playerCoords[currentPlayer], movement);
+
+            if (oldMoveMode !== moveMode[0]) {
+                playersPath.pop();
+                playersPath.push([playerCoords[currentPlayer][0], playerCoords[currentPlayer][1]]);
+                playersPath.push([playerCoords[currentPlayer][0], playerCoords[currentPlayer][1]]);
+            } else {
+                playersPath.pop();
+                playersPath.push([playerCoords[currentPlayer][0], playerCoords[currentPlayer][1]]);
+            }
+
+            var col1 = checkLineVsPoly(playerCoords[currentPlayer], candidate, playersPath, false);
+            var ct1  = getFirstCollision(col1, playerCoords[currentPlayer]);
+            if (!vecEq(ct1, playerCoords[currentPlayer]) && !vecEq(ct1, playersPath[0]))
+                candidate = [playerCoords[currentPlayer][0], playerCoords[currentPlayer][1]];
+
+            playersPath.pop();
+            playersPath.push([candidate[0], candidate[1]]);
+
+            var col2 = checkLineVsPoly(playerCoords[currentPlayer], candidate, playfield[currentPlayer], true);
+            var ct2  = getFirstCollision(col2, playerCoords[currentPlayer]);
+            if (!vecEq(ct2, playerCoords[currentPlayer]) && !vecEq(ct2, playersPath[0])) {
+                playersPath.pop();
+                playersPath.push([ct2[0], ct2[1]]);
+                playersPath = playersPath.map(function(p) {
+                    return [Math.round(p[0]), Math.round(p[1])];
+                });
+                candidate = playersPath[playersPath.length-1];
+                fuse[0] = playersPath[0][0];
+                fuse[1] = playersPath[0][1];
+                return enterFillPoly(candidate);
+            }
+        } else {
+            candidate = [playerCoords[currentPlayer][0], playerCoords[currentPlayer][1]];
+        }
+    }
+
+    if (!isInside(playfield[currentPlayer], candidate, false))
+        candidate = playerCoords[currentPlayer];
+
+    return candidate;
+}
+
+// ═══════════════════════════════════════════════════════════
+//  POLYGON FILL
+// ═══════════════════════════════════════════════════════════
+
+function enterFillPoly(candidate) {
+    var parts = splitPolygon(playfield[currentPlayer], playersPath);
+    var poly1 = parts[0], poly2 = parts[1];
+
+    if (maxQix[currentPlayer] > 1 &&
+        isInside(poly1, qixCoords[currentPlayer][0][0]) !==
+        isInside(poly1, qixCoords[currentPlayer][1][0])) {
+        level[currentPlayer]++;
+        setGameMode(GM_LEVEL_ADVANCE);
+        playSound('', -1);
+        return playerCoords[currentPlayer];
+    }
+
+    if (isInside(poly1, qixCoords[currentPlayer][0][0])) {
+        playfield[currentPlayer] = poly1; splitPoly = poly2;
+    } else {
+        playfield[currentPlayer] = poly2; splitPoly = poly1;
+    }
+
+    buckets = initStepwisePoly(splitPoly);
+    polyFillColorIdx = CYAN;
+    pixelAmount      = 0;
+    var sfxName = 'fill_fast';
+    if (moveMode[1] === MM_SLOW) { polyFillColorIdx = DARKRED; sfxName = 'fill_slow'; }
+
+    enterFillPoly.oldMode = enterFillPoly.oldMode || gameMode;
+    gameMode    = GM_FILL;
+    moveMode[0] = MM_GRID;
+    freezeTime  = getTime() + 150 + Math.random() * 250;
+    playSound(sfxName, -1);
+    return candidate;
+}
+
+function exitPolyFill() {
+    setGameMode(enterFillPoly.oldMode || GM_GAME);
+    var fillCol = (moveMode[1] === MM_SLOW) ? DARKRED : CYAN;
+    var mult    = (moveMode[1] === MM_SLOW) ? 2 : 1;
+
+    var pfArea   = Math.abs(calcArea(playfield[currentPlayer]));
+    var complete = Math.abs(calcArea(NEW_PLAYFIELD));
+    var npArea   = Math.abs(calcArea(splitPoly));
+    var oldPct   = (pfArea + npArea) * 100 / complete;
+    var newPct   = pfArea * 100 / complete;
+    var bonus    = Math.floor((oldPct - newPct) * 100) * mult;
+
+    if (gameMode !== GM_ATTRACT) scores[currentPlayer] += bonus;
+    areaPoly[currentPlayer] = 100 - Math.floor(100 * pfArea / complete);
+    oldPolyColors[currentPlayer].push(COLOR_HEX[fillCol]);
+    oldPolys[currentPlayer].push(splitPoly);
+    checkSuperSparxAfterSplit(playersPath, allSparx);
+    moveMode[1] = null;
+    playersPath = [];
+
+    if (areaPoly[currentPlayer] >= PERCENT_NEEDED && gameMode !== GM_ATTRACT) {
+        level[currentPlayer]++;
+        setGameMode(GM_LEVEL_ADVANCE);
+        playSound('', -1);
+    } else {
+        playSound('background', -1);
+    }
+}
+
+function initStepwisePoly(poly) {
+    var horiz = [], vert = [];
+    var lastHorizontal = null;
+    for (var i = 0; i < poly.length; i++) {
+        var p1 = poly[i], p2 = poly[(i+1) % poly.length];
+        var dx = p2[0] - p1[0], dy = p2[1] - p1[1];
+        if (dx !== 0 && dy !== 0) { /* non-axis-aligned, skip */ }
+        else if (dx !== 0) {
+            if (lastHorizontal === true) horiz[horiz.length-1] = [horiz[horiz.length-1][0], p2];
+            else horiz.push([p1, p2]);
+            lastHorizontal = true;
+        } else {
+            if (lastHorizontal === false) vert[vert.length-1] = [vert[vert.length-1][0], p2];
+            else vert.push([p1, p2]);
+            lastHorizontal = false;
+        }
+    }
+    horiz.sort(function(a,b){return Math.min(a[0][1],a[1][1])-Math.min(b[0][1],b[1][1])});
+    vert.sort(function(a,b){return Math.min(a[0][0],a[1][0])-Math.min(b[0][0],b[1][0])});
+
+    var ret = [], visited = new Set();
+    var totalPixelCount = 0;
+    for (var i = 0; i < vert.length-1; i++) {
+        var xStart = vert[i][0][0];
+        if (visited.has(xStart)) continue;
+        visited.add(xStart);
+        var xEnd = -1;
+        for (var j = i+1; j < vert.length; j++) {
+            if (vert[j][0][0] !== xStart) { xEnd = vert[j][0][0]; break; }
+        }
+        var bucket = {xStart:xStart, xEnd:xEnd, lines:[], totalPx:0, vertPx:0};
+        var onPoly = false, yStart = -1, totalLength = 0;
+        for (var hi = 0; hi < horiz.length; hi++) {
+            var hl = horiz[hi];
+            var hx1 = Math.min(hl[0][0], hl[1][0]), hx2 = Math.max(hl[0][0], hl[1][0]);
+            if (hx1 <= xStart && hx2 >= xEnd) {
+                if (onPoly) {
+                    var yEnd = Math.max(hl[0][1], hl[1][1]);
+                    bucket.lines.push([yStart, yEnd]);
+                    totalLength += yEnd - yStart;
+                    onPoly = false;
+                } else { yStart = hl[1][1]; onPoly = true; }
+            }
+        }
+        totalPixelCount += (xEnd - xStart) * totalLength;
+        bucket.vertPx   = totalLength;
+        bucket.totalPx  = totalPixelCount;
+        currentPolyFillrate = polyFillrate;
+        if (totalPixelCount / polyFillrate < 3)
+            currentPolyFillrate = Math.max(1, totalPixelCount / 3);
+        ret.push(bucket);
+    }
+    return ret;
+}
+
+function paintStepwisePoly(bucks, inc) {
+    if (!bucks.length) return true;
+    var remaining = inc;
+    for (var bi = 0; bi < bucks.length; bi++) {
+        var b = bucks[bi];
+        if (remaining > b.totalPx) {
+            for (var li = 0; li < b.lines.length; li++) {
+                var y1 = b.lines[li][0], y2 = b.lines[li][1];
+                fillPoly([[b.xStart,y1],[b.xStart,y2],[b.xEnd,y2],[b.xEnd,y1]], COLOR_HEX[polyFillColorIdx]);
+            }
+            var segArea = 0;
+            for (var li2 = 0; li2 < b.lines.length; li2++)
+                segArea += b.lines[li2][1] - b.lines[li2][0];
+            remaining -= (b.xEnd - b.xStart) * segArea;
+        } else {
+            var pc = 0;
+            for (var x = b.xStart; x < b.xEnd; x++) {
+                for (var li3 = 0; li3 < b.lines.length; li3++) {
+                    drawRect([x, b.lines[li3][0]], [x+1, b.lines[li3][1]], COLOR_HEX[polyFillColorIdx]);
+                    pc += b.lines[li3][1] - b.lines[li3][0];
+                }
+                if (pc > remaining) break;
+            }
+            break;
+        }
+    }
+    return inc >= bucks[bucks.length-1].totalPx - 1;
+}
+
+// ═══════════════════════════════════════════════════════════
+//  SPARX
+// ═══════════════════════════════════════════════════════════
+
+function resetSparx(idx, playerPos) {
+    var pos = playerPos || playerCoords[idx];
+    sparxRespawn = 0;
+    sparxSuperCounter = sparxSuperSpawn;
+    var halfLen = Math.floor(calc1dPath(playfield[idx]) / 2);
+    var pt = calcVertexFrom1dPath(playfield[idx], pos, halfLen);
+    var spd = 1 + Math.floor(level[idx] / 4);
+    allSparx = [
+        [pt[0], pt[1], -spd, 0, false, [], []],
+        [pt[0], pt[1],  spd, 0, false, [], []]
+    ];
+}
+
+function tickSparxRespawn() {
+    sparxRespawn++;
+    if (sparxRespawn > 37) {
+        sparxRespawn = 0;
+        sparxSuperCounter--;
+        var cx = (NEW_PLAYFIELD[0][0] + NEW_PLAYFIELD[2][0]) / 2;
+        var cy = NEW_PLAYFIELD[0][1];
+        var leftSpd  = allSparx[allSparx.length-2] ? allSparx[allSparx.length-2][2] : 1;
+        var rightSpd = allSparx[allSparx.length-1] ? allSparx[allSparx.length-1][2] : 1;
+        allSparx.push([cx, cy, leftSpd,  0, false, [], []]);
+        allSparx.push([cx, cy, rightSpd, 0, false, [], []]);
+        if (sparxSuperCounter < 0)
+            for (var i = 0; i < allSparx.length; i++) allSparx[i][3] = 1;
+    }
+}
+
+function moveSparx() {
+    if (!elemMov[VIS_SPARX]) return;
+    for (var si = 0; si < allSparx.length; si++) {
+        var s = allSparx[si];
+        if (s[4]) {
+            var np = calcVertexFrom1dPath(playersPath, [s[0],s[1]], Math.abs(s[2]), false);
+            s[0] = np[0]; s[1] = np[1];
+            if (vecEq([s[0],s[1]], playerCoords[currentPlayer])) {
+                killPlayer(false);
+                s[0] = playersPath[0][0]; s[1] = playersPath[0][1];
+            }
+        } else {
+            var oldVal = [s[0], s[1]];
+            var searchPolys = s[5].length
+                ? [s[6]]
+                : [playfield[currentPlayer]].concat(oldPolys[currentPlayer].slice().reverse());
+            for (var spi = 0; spi < searchPolys.length; spi++) {
+                var sp = searchPolys[spi];
+                var np2 = calcVertexFrom1dPath(sp, [s[0],s[1]], s[2], true);
+                s[0] = np2[0]; s[1] = np2[1];
+                if (!vecEq(oldVal, [s[0],s[1]])) {
+                    var deltaPath = cutPath(sp, oldVal, [s[0],s[1]], s[2]);
+                    if (findIntersectIndex(deltaPath, playerCoords[currentPlayer], false).length)
+                        killPlayer(false);
+                    resumeSuperSparxNormal(deltaPath, s);
+                    checkPlayerPathSuperSparx(oldVal, s);
+                    break;
+                }
+            }
+        }
+    }
+}
+
+function checkPlayerPathSuperSparx(oldVal, sparx) {
+    if (sparx[3] === 1 && playersPath.length) {
+        if (findIntersectIndex([oldVal, [sparx[0],sparx[1]]], playersPath[0], false).length) {
+            sparx[0] = playersPath[0][0];
+            sparx[1] = playersPath[0][1];
+            sparx[4] = true;
+        }
+    }
+}
+
+function checkSuperSparxAfterSplit(path, sparxList) {
+    for (var si = 0; si < sparxList.length; si++) {
+        var s = sparxList[si];
+        if (!s[4]) continue;
+        s[4] = false;
+        var polyOrient = Math.sign(calcArea(path));
+        var sparxDir   = Math.sign(s[2]);
+        if (polyOrient !== sparxDir) { s[5] = path[0]; s[6] = splitPoly; }
+        else                         { s[5] = [];       s[6] = [];        }
+    }
+}
+
+function resumeSuperSparxNormal(deltaPath, sparx) {
+    if (sparx[5].length && findIntersectIndex(deltaPath, sparx[5], false).length) {
+        sparx[4] = false; sparx[5] = []; sparx[6] = [];
+    }
+}
+
+// ═══════════════════════════════════════════════════════════
+//  QIX
+// ═══════════════════════════════════════════════════════════
+
+function getRandomVector(argMax, argMin) {
+    if (argMin === undefined) argMin = 0;
+    var x = Math.random() - 0.5, y = Math.random() - 0.5;
+    var len    = Math.sqrt(x*x + y*y);
+    var factor = Math.random() * (argMax - argMin) + argMin;
+    return [x/len*factor, y/len*factor];
+}
+
+function qixChangeColor(idx) {
+    if (qixRC) return qixRC[qixRCindex].color;
+    var cols = [MIDRED, BLUE, GREEN];
+    if (Math.random() * 100 < 7) qixColorIndex[idx] = (qixColorIndex[idx] + 1) % cols.length;
+    return COLOR_HEX[cols[qixColorIndex[idx]]];
+}
+
+function qixSetTarget() {
+    var mm = NEW_PLAYFIELD;
+    var pt1;
+    while (true) {
+        pt1 = [Math.random()*(mm[2][0]-mm[0][0]), Math.random()*(mm[2][1]-mm[0][1])];
+        if (isInside(playfield[currentPlayer], pt1)) break;
+    }
+    var maxDist = [GAME_W/4, GAME_H/4], loopCounter = 0, pt2;
+    while (true) {
+        pt2 = getRandomVector(1, 1);
+        pt2 = [pt1[0]+pt2[0]*Math.random()*maxDist[0], pt1[1]+pt2[1]*Math.random()*maxDist[1]];
+        if (isInside(playfield[currentPlayer], pt2)) break;
+        if (++loopCounter > 5) maxDist = [maxDist[0]-2, maxDist[1]-2];
+    }
+    return [pt1, pt2];
+}
+
+function calcVelocities(start, goal) {
+    var dx = goal[0] - start[0], dy = goal[1] - start[1];
+    var len = Math.sqrt(dx*dx + dy*dy);
+    var sf  = Math.random() * (15 - 1) + 1;
+    return [sf*dx/len, sf*dy/len];
+}
+
+function qixMoveRC() {
+    qixRCcounter++;
+    if (qixRCcounter === qixRC[qixRCindex].framecount) {
+        qixRCcounter = 0;
+        qixRCindex++;
+        if (qixRCindex >= qixRC.length) { qixRCindex--; elemMov[VIS_QIX] = false; }
+    }
+    var qc = qixCoords[currentPlayer][0];
+    return [
+        qc[qc.length-1][0] + qixRC[qixRCindex].v1[0],
+        qc[qc.length-1][1] + qixRC[qixRCindex].v1[1],
+        qc[qc.length-1][2] + qixRC[qixRCindex].v2[0],
+        qc[qc.length-1][3] + qixRC[qixRCindex].v2[1]
+    ];
+}
+
+function qixMove(q) {
+    if (qixRC) return qixMoveRC();
+
+    var qc   = qixCoords[currentPlayer][q];
+    var last = qc[qc.length-1];
+    var dx   = Math.abs(last[0]-last[2]);
+    var dy   = Math.abs(last[1]-last[3]);
+    qixChangeCounter--;
+
+    var loopDetect = 0;
+    var velCands = [[0,0],[0,0]], ptCands = [[0,0],[0,0]];
+
+    if (qixChangeCounter < 0 || (dx*dx+dy*dy) > (GAME_W/4)*(GAME_W/4)+(GAME_H/4)*(GAME_H/4)) {
+        var tgts = qixSetTarget();
+        qixChangeCounter = Math.random() * (15 - 3) + 3;
+        qixSpeed[q][0] = calcVelocities([last[0],last[1]], tgts[0]);
+        qixSpeed[q][1] = calcVelocities([last[2],last[3]], tgts[1]);
+    }
+
+    velCands[0] = [qixSpeed[q][0][0], qixSpeed[q][0][1]];
+    velCands[1] = [qixSpeed[q][1][0], qixSpeed[q][1][1]];
+    ptCands[0]  = [last[0]+velCands[0][0], last[1]+velCands[0][1]];
+    ptCands[1]  = [last[2]+velCands[1][0], last[3]+velCands[1][1]];
+
+    var cands = checkLineVsPoly(ptCands[0], ptCands[1], playfield[currentPlayer], true);
+    var col1  = isInside(playfield[currentPlayer], ptCands[0]);
+    var col2  = isInside(playfield[currentPlayer], ptCands[1]);
+
+    while (!col1 || !col2 || cands.length) {
+        if (++loopDetect > 10) break;
+        var tgts2 = qixSetTarget();
+        qixChangeCounter = Math.random() * 15 + 15;
+        velCands[0] = calcVelocities(ptCands[0], tgts2[0]);
+        velCands[1] = calcVelocities(ptCands[1], tgts2[1]);
+        ptCands[0]  = [last[0]+velCands[0][0], last[1]+velCands[0][1]];
+        ptCands[1]  = [last[2]+velCands[1][0], last[3]+velCands[1][1]];
+        cands = checkLineVsPoly(ptCands[0], ptCands[1], playfield[currentPlayer], true);
+        col1  = isInside(playfield[currentPlayer], ptCands[0]);
+        col2  = isInside(playfield[currentPlayer], ptCands[1]);
+    }
+
+    qixSpeed[q][0] = velCands[0];
+    qixSpeed[q][1] = velCands[1];
+    return [ptCands[0][0], ptCands[0][1], ptCands[1][0], ptCands[1][1]];
+}
+
+function moveQix() {
+    if (!elemMov[VIS_QIX] || frameCounter % 3 !== 0) return;
+    for (var q = 0; q < maxQix[currentPlayer]; q++) {
+        var qixLine = qixMove(q);
+        qixLine.push(qixChangeColor(q));
+        qixCoords[currentPlayer][q].push(qixLine);
+        qixCoords[currentPlayer][q].shift();
+        if (moveMode[0] !== MM_GRID) {
+            var lineArr = qixCoords[currentPlayer][q];
+            for (var li = 0; li < lineArr.length; li++) {
+                var line = lineArr[li];
+                var col = checkLineVsPoly([line[0],line[1]], [line[2],line[3]], playersPath, false);
+                if (col.length) { pointOfDeath = getFirstCollision(col); killPlayer(true); }
+            }
+        }
+    }
+}
+
+function initQix(idx, remoteControl) {
+    if (idx === undefined || idx === -1) idx = currentPlayer;
+    if (!remoteControl) {
+        qixRC = null;
+        for (var q = 0; q < maxQix[idx]; q++) {
+            qixSpeed[q] = [getRandomVector(15,5), getRandomVector(15,5)];
+            qixCoords[idx][q] = [];
+            for (var i = 0; i < 7; i++) {
+                qixCoords[idx][q].push([
+                    GAME_W*0.45 + i*qixSpeed[q][0][0], GAME_H*0.45 + i*qixSpeed[q][0][1],
+                    GAME_W*0.45 + i*qixSpeed[q][1][0], GAME_H*0.45 + i*qixSpeed[q][1][1],
+                    COLOR_HEX[qixColorIndex[q]]
+                ]);
+                qixChangeColor(q);
+            }
+            qixSpeed[q] = [getRandomVector(15,5), getRandomVector(15,5)];
+        }
+    } else {
+        qixRC = remoteControl;
+        qixRCcounter = 0;
+        qixRCindex   = 0;
+        for (var q2 = 0; q2 < maxQix[idx]; q2++) {
+            qixSpeed[q2] = [
+                [remoteControl[0].v1[0], remoteControl[0].v1[1]],
+                [remoteControl[0].v2[0], remoteControl[0].v2[1]]
+            ];
+            qixCoords[idx][q2] = [];
+            for (var i2 = 0; i2 < 7; i2++)
+                qixCoords[idx][q2].push([remoteControl[0].p1[0], remoteControl[0].p1[1],
+                                          remoteControl[0].p2[0], remoteControl[0].p2[1],
+                                          remoteControl[0].color]);
+        }
+    }
+}
+
+// ═══════════════════════════════════════════════════════════
+//  FUSE
+// ═══════════════════════════════════════════════════════════
+
+function moveFuse() {
+    if (!elemMov[VIS_FUSE] || moveMode[0] === MM_GRID) return;
+    playSound('fuse');
+    if (fuse[2] > fuseSleep) {
+        fuse[3] = true;
+        var np = calcVertexFrom1dPath(playersPath, [fuse[0],fuse[1]], 1, false);
+        fuse[0] = np[0]; fuse[1] = np[1];
+        if (vecEq([fuse[0],fuse[1]], playerCoords[currentPlayer])) killPlayer(false);
+    } else {
+        fuse[2] += TICK_MS;
+    }
+}
+
+// ═══════════════════════════════════════════════════════════
+//  ATTRACT MODE
+// ═══════════════════════════════════════════════════════════
+
+function textAttract(text, x, y) {
+    printAt(text, x, y, COLOR_HEX[YELLOW], 0, FONT_NORMAL);
+    return false;
+}
+
+function sleepCmd(until) {
+    if (getTime() > until) { attractSleep = false; return true; }
+    return false;
+}
+
+function paintWipe(dir, duration, startTime, aStart, aEnd, fullscreen) {
+    var progress = (getTime() - startTime) / duration;
+    if (progress >= 1) {
+        attractSleep = false;
+        drawBuf = [];
+        if (startGameWipe) { reset(startGameWipe); startGameWipe = 0; }
+        return true;
+    }
+    attractSleep = true;
+    var rect = [[NEW_PLAYFIELD[0][0]+1, NEW_PLAYFIELD[0][1]+1],
+                [NEW_PLAYFIELD[2][0]-1, NEW_PLAYFIELD[2][1]-1]];
+    if (fullscreen) { rect = [[0,0],[GAME_W,GAME_H]]; aStart = aEnd = 0; }
+    var dx = (rect[1][0] - rect[0][0] - aStart - aEnd) * progress;
+    var dy = (rect[1][1] - rect[0][1] - aStart - aEnd) * progress;
+    if (dir === 'up')    { rect[1][1] = rect[1][1] - aStart; rect[0][1] = rect[1][1] - dy; }
+    if (dir === 'down')  { rect[0][1] = rect[0][1] + aStart; rect[1][1] = rect[0][1] + dy; }
+    if (dir === 'left')  { rect[1][0] = rect[1][0] - aStart; rect[0][0] = rect[1][0] - dx; }
+    if (dir === 'right') { rect[0][0] = rect[0][0] + aStart; rect[1][0] = rect[0][0] + dx; }
+    drawRect(rect[0], rect[1], '#000000');
+    return false;
+}
+
+function moveStyx(dir, speed, target) {
+    up = down = left = right = fireSlow = fireFast = false;
+    if (speed === 'fast') fireFast = true;
+    if (speed === 'slow') fireSlow = true;
+    if (dir === 'up')    up    = true;
+    if (dir === 'down')  down  = true;
+    if (dir === 'left')  left  = true;
+    if (dir === 'right') right = true;
+    var delta = vecSub(target, playerCoords[currentPlayer]);
+    var curDir = getDirection(delta);
+    if (curDir !== dir || !dir) {
+        attractSleep = false;
+        up = down = left = right = fireSlow = fireFast = false;
+        playerCoords[currentPlayer] = target;
+        return true;
+    }
+    attractSleep = true;
+    return false;
+}
+
+function getDirection(delta) {
+    if (delta[0] > 0) return 'right';
+    if (delta[0] < 0) return 'left';
+    if (delta[1] > 0) return 'down';
+    if (delta[1] < 0) return 'up';
+    return '';
+}
+
+function scriptWait(entity, position) {
+    var ep;
+    if (entity === 'fuse') ep = [fuse[0], fuse[1]];
+    else ep = [allSparx[0][0], allSparx[0][1]];
+    if (vecEq(ep, position, 2.5)) {
+        if (entity === 'sparx') allSparx[0][2] = allSparx[1][2] = 0;
+        else fuse[2] = fuseSleep * 0.95;
+        attractSleep = false;
+        return true;
+    }
+    attractSleep = true;
+    return false;
+}
+
+function handleAttractMovement() {
+    var leaveLoop = false;
+    var DIRECT_CALL = 1, ADD_TO_BUFFER = 2, LEAVE_LOOP = 4, DIRECT_TO_BUFFER = 8;
+
+    var fnGO = function(m) {
+        attractSleep = true;
+        var sp = null, d = null;
+        if (m[1] === 'SLOW') sp = 'slow';
+        if (m[1] === 'FAST') sp = 'fast';
+        d = getDirection(vecSub([+m[2],+m[3]], playerCoords[currentPlayer]));
+        return [moveStyx, d, sp, [+m[2],+m[3]]];
+    };
+
+    var tokens = {
+        'TXT':  [/TXT,\s*\(\s*(\d+)\s*,\s*(\d+)\s*\)\s*-\s*\(\s*(\d+),\s*(\d+)\s*\),\s*"(.+)"/,
+                 function(m){return [textAttract, m[5], +m[1], +m[2]]}, ADD_TO_BUFFER],
+        'CLS':  ['', function(){resetPlayfield()}, DIRECT_CALL],
+        'KILL': ['', function(){killPlayer()}, DIRECT_CALL],
+        'DEL':  [/DEL,\s*\(\s*"(.+?)"\s*\)/,
+                 function(m){var t=m[1];for(var i=drawBuf.length-1;i>=0;i--)if(drawBuf[i]&&drawBuf[i][0]===textAttract&&drawBuf[i][1]===t)drawBuf.splice(i,1)}, 0],
+        'GO':   [/^(GO|FAST|SLOW),\s*\(\s*(\d+)\s*,\s*(\d+)\s*\)/, fnGO, LEAVE_LOOP|ADD_TO_BUFFER],
+        'SLOW': [/^(GO|FAST|SLOW),\s*\(\s*(\d+)\s*,\s*(\d+)\s*\)/, fnGO, LEAVE_LOOP|ADD_TO_BUFFER],
+        'FAST': [/^(GO|FAST|SLOW),\s*\(\s*(\d+)\s*,\s*(\d+)\s*\)/, fnGO, LEAVE_LOOP|ADD_TO_BUFFER],
+        'X':    [/X,\s*\(\s*(\d+)\s*,\s*(\d+)\s*\)/,
+                 function(m){var x=+m[1],y=+m[2];playerCoords[currentPlayer]=[x,y];deadCounter=calcMaxExplodingLineSteps();deadCountDir=-1;isDead=true;playSound('spawn',0);elemVis[VIS_STYX]=true;attractSleep=true;moveMode[0]=MM_GRID;return [sleepCmd,1500];}, LEAVE_LOOP|ADD_TO_BUFFER],
+        'high_score_table': ['', function(){paintHighscore()}, DIRECT_TO_BUFFER],
+        'sleep': [/sleep\s*(\d+)/,
+                  function(m){attractSleep=true;return [sleepCmd, getTime()+(+m[1])*TICK_MS];}, LEAVE_LOOP|ADD_TO_BUFFER],
+        'wipe':  [/wipe (.+?) \((\d+) [Ff]rames\)\s*((from)\s+(\d+))?\s*((to)\s+(\d+))?/,
+                  function(m){var ws=0,we=0;if(m[5])ws=+m[5];if(m[8])we=+m[8];return [paintWipe,m[1],(+m[2])*TICK_MS,getTime(),ws,we];}, LEAVE_LOOP|ADD_TO_BUFFER],
+        'INIT':  [/INIT\s*\(\s*(qix|sparx|fuse)\s*\)/,
+                  function(m){var idx={qix:VIS_QIX,sparx:VIS_SPARX,fuse:VIS_FUSE}[m[1]];if(idx===VIS_QIX)initQix(currentPlayer);if(idx===VIS_SPARX)resetSparx(currentPlayer,PLAYER_START);elemVis[idx]=!elemVis[idx];elemMov[idx]=elemVis[idx];}, 0],
+        'WAIT':  [/WAIT\s*\(\s*(sparx|fuse)\s*,\s*(\d+)\s*,\s*(\d+)\s*\)/,
+                  function(m){return [scriptWait, m[1], [+m[2],+m[3]]];}, LEAVE_LOOP|ADD_TO_BUFFER],
+        'move_qix': [/move_qix\((.+)\)/,
+                     function(m){fetch('data/'+m[1]).then(function(r){return r.json()}).then(function(d){var ci={BLUE:BLUE,GREEN:GREEN,RED:RED};d.forEach(function(it){it.color=COLOR_HEX[ci[it.color]]});elemVis[VIS_QIX]=elemMov[VIS_QIX]=true;initQix(currentPlayer,d);});}, LEAVE_LOOP],
+    };
+
+    if (!attractSleep && !startGameWipe) {
+        while (true) {
+            var line = nextScriptLine();
+            if (!line || !line.length) continue;
+            if (line[0] === '#') continue;
+            for (var tid in tokens) {
+                if (!tokens.hasOwnProperty(tid)) continue;
+                if (line.indexOf(tid) !== 0) continue;
+                var rx = tokens[tid][0], fn = tokens[tid][1], flags = tokens[tid][2];
+                if (flags & LEAVE_LOOP) leaveLoop = true;
+                if (flags & DIRECT_CALL) fn();
+                else if (flags & DIRECT_TO_BUFFER) drawBuf.push([fn]);
+                else {
+                    var re = new RegExp(rx);
+                    var m = line.match(re);
+                    if (m) {
+                        var r = fn(m);
+                        if (flags & ADD_TO_BUFFER) drawBuf.push(r);
+                    }
+                }
+                break;
+            }
+            if (leaveLoop) break;
+        }
+    }
+}
+
+function nextScriptLine() {
+    var line = attractScript[attractIdx].trim();
+    attractIdx++;
+    if (attractIdx >= attractScript.length) initAttractMode();
+    return line;
+}
+
+function paintAttractMode() {
+    if (elemVis[VIS_STYX]) { paintPlayerPath(); paintPlayer(); }
+    paintSparx(); paintQix();
+    var removeIndexes = [];
+    for (var i = 0; i < drawBuf.length; i++) {
+        var elem = drawBuf[i];
+        if (elem && elem.length === 1) elem[0]();
+        else if (elem && elem[0].apply(null, elem.slice(1))) removeIndexes.push(i);
+    }
+    for (var j = removeIndexes.length-1; j >= 0; j--) drawBuf.splice(removeIndexes[j], 1);
+}
+
+// ═══════════════════════════════════════════════════════════
+//  HANDLE MOVEMENT
+// ═══════════════════════════════════════════════════════════
+
+function handleMovement() {
+    if (gameMode === GM_ATTRACT) handleAttractMovement();
+
+    if (gameMode === GM_FILL) {
+        if (getTime() > freezeTime) pixelAmount += currentPolyFillrate;
+    } else if (gameMode === GM_HIGHSCORE_ENTRY) {
+        entryAccum++;
+        if (entryAccum > TPS/8 || trigDown || trigUp || trigFast) {
+            entryAccum = 0; var dir = 0;
+            if (up) dir = 1; if (down) dir = -1;
+            if (trigFast) {
+                entryIdx++;
+                if (entryIdx < 3) {
+                    var a = newHSEntry.split('');
+                    a[entryIdx] = a[entryIdx-1];
+                    newHSEntry = a.join('');
+                } else {
+                    entryIdx = 0;
+                    for (var i = 0; i < highscore.length; i++) {
+                        if (highscore[i][0] < scores[currentPlayer]) {
+                            highscore.splice(i, 0, [scores[currentPlayer], newHSEntry]);
+                            highscore = highscore.slice(0, 10);
+                            newHSEntry = '...';
+                            scores[currentPlayer] = 0;
+                            localStorage.setItem('qix_highscore', JSON.stringify(highscore));
+                            break;
+                        }
+                    }
+                    setGameMode(GM_HIGHSCORE);
+                }
+            }
+            var a2 = newHSEntry.split('');
+            var ci = ENTRY_CHARS.indexOf(a2[entryIdx]);
+            a2[entryIdx] = ENTRY_CHARS[(ci + dir + ENTRY_CHARS.length) % ENTRY_CHARS.length];
+            newHSEntry = a2.join('');
+        }
+    } else if (gameMode === GM_LEVEL_ADVANCE) {
+        return;
+    } else {
+        if (isDead) {
+            deadCounter += deadCountDir * TICK_MS;
+            if (deadCounter <= 0) { deadCountDir = 0; isDead = false; playSound('background'); }
+            if (deadCountDir < 0) moveQix();
+        } else {
+            var mv = [0, 0];
+            if (fireFast && moveMode[1] === MM_SLOW) moveMode[1] = MM_FAST;
+            if (left)  mv[0] -= 1; if (right) mv[0] += 1;
+            if (up)    mv[1] -= 1; if (down)  mv[1] += 1;
+
+            if (playerLives[currentPlayer] > 0) {
+                var cand = movePlayer(mv);
+                if (moveMode[0] === MM_VERTICAL || moveMode[0] === MM_HORIZONTAL) {
+                    if (vecEq(cand, playerCoords[currentPlayer]) && !halfFrameRate) moveFuse();
+                    else playSound('background');
+                }
+                playerCoords[currentPlayer] = cand;
+                moveSparx();
+                moveQix();
+            }
+        }
+    }
+}
+
+// ═══════════════════════════════════════════════════════════
+//  INPUT
+// ═══════════════════════════════════════════════════════════
+
+var keys = {};
+document.addEventListener('keydown', function(e) {
+    userInteracted = true;
+    keys[e.code]   = true;
+    if (gameMode !== GM_ATTRACT) {
+        if (e.code === 'ArrowLeft')  left = true;
+        if (e.code === 'ArrowRight') right = true;
+        if (e.code === 'ArrowUp')    { up = true; trigUp = true; }
+        if (e.code === 'ArrowDown')  { down = true; trigDown = true; }
+        if (e.code === 'AltLeft')    fireSlow = true;
+        if (e.code === 'ShiftLeft')  { fireFast = true; trigFast = true; }
+    }
+    if (e.code === 'Digit5') credit = Math.min(credit + 1, 30);
+    if (e.code === 'Digit6') credit = Math.min(credit + 2, 30);
+    e.preventDefault();
+});
+
+document.addEventListener('keyup', function(e) {
+    keys[e.code] = false;
+    if (gameMode !== GM_ATTRACT) {
+        if (e.code === 'AltLeft')   fireSlow = false;
+        if (e.code === 'ShiftLeft') fireFast = false;
+        var dirs   = ['ArrowLeft','ArrowRight','ArrowUp','ArrowDown'];
+        var active = [];
+        for (var di = 0; di < dirs.length; di++)
+            if (keys[dirs[di]]) active.push(dirs[di]);
+        left = right = up = down = false;
+        if (active.length) {
+            var k = active[active.length-1];
+            if (k === 'ArrowLeft')  left  = true;
+            if (k === 'ArrowRight') right = true;
+            if (k === 'ArrowUp')    up    = true;
+            if (k === 'ArrowDown')  down  = true;
+        }
+    }
+    if (e.code === 'Digit1' && credit > 0 && gameMode === GM_ATTRACT) startGameAnim(1);
+    if (e.code === 'Digit2' && credit > 1 && gameMode === GM_ATTRACT) startGameAnim(2);
+    e.preventDefault();
+});
+
+// ═══════════════════════════════════════════════════════════
+//  PAINT GAME
+// ═══════════════════════════════════════════════════════════
+
+function paintGame() {
+    if (logoImg) g.drawImage(logoImg, 24*SCALE_X, 4*SCALE_Y, 56*SCALE_X, 20*SCALE_Y);
+    paintScore();
+
+    if (gameMode === GM_FILL) {
+        if (paintStepwisePoly(buckets, pixelAmount)) exitPolyFill();
+        drawList(splitPoly, COLOR_HEX[GREY]);
+    }
+
+    paintPlayfield();
+
+    if (gameMode === GM_GAME || gameMode === GM_FILL) {
+        if (enterFillPoly.oldMode === GM_GAME) paintClaimedAndLives();
+        paintSparx(); paintPlayerPath(); paintPlayer(); paintQix();
+    }
+
+    if (gameMode === GM_ATTRACT || enterFillPoly.oldMode === GM_ATTRACT) {
+        printAt('CREDITS', 0, 11, COLOR_HEX[YELLOW], CENTER_X);
+        printAt(String(credit).padStart(2,'0'), 0, 18, COLOR_HEX[YELLOW], CENTER_X);
+        paintAttractMode();
+    }
+
+    if (gameMode === GM_LEVEL_ADVANCE) {
+        if (paintGame.waitCounter === -1) {
+            paintGame.waitCounter = frameCounter;
+            paintGame.startTime   = getTime();
+        }
+        var frames = frameCounter - paintGame.waitCounter;
+        paintClaimedAndLives();
+        if (frames < 75 && paintGame.startTime !== -1) {
+            if (paintWipe('right', 50*TICK_MS, paintGame.startTime, 0, 0)) {
+                paintGame.startTime = -1;
+                resetPlayfield(currentPlayer);
+            }
+        } else {
+            paintPlayfield();
+            var bonus = Math.max(0, (areaPoly[currentPlayer] - PERCENT_NEEDED) * 1000);
+            printAt('PERCENTAGE', 80,  90);
+            printAt('THRESHOLD', 80, 100);
+            printAt('BONUS',     80, 110);
+            printAt(areaPoly[currentPlayer] + '%',                       157,  90);
+            printAt(PERCENT_NEEDED + '%',                                157, 100);
+            printAt((areaPoly[currentPlayer]-PERCENT_NEEDED) + ' X 1000', 157, 110);
+            printAt(String(bonus),                                       115, 130);
+            if (frames > 230) {
+                if (paintGame.startTime === -1) paintGame.startTime = getTime();
+                if (paintWipe('up', 50*TICK_MS, paintGame.startTime, 0, 0)) {
+                    scores[currentPlayer] += bonus;
+                    setGameMode(GM_GAME);
+                    initLevel(currentPlayer);
+                    playSound('background');
+                }
+            }
+        }
+    }
+
+    if (gameMode === GM_GAMEOVER) {
+        if (paintGame.waitCounter === -1) paintGame.waitCounter = frameCounter;
+        paintPlayfield();
+        printAt('CREDITS', 0, 11, COLOR_HEX[YELLOW], CENTER_X);
+        printAt(String(credit).padStart(2,'0'), 0, 18, COLOR_HEX[YELLOW], CENTER_X);
+        if (gameOverImg) g.drawImage(gameOverImg, 81*SCALE_X, 98*SCALE_Y, 91*SCALE_X, 17*SCALE_Y);
+        stopSound();
+        if ((frameCounter - paintGame.waitCounter) > 2.5 * TPS) {
+            if (paintGame.startTime === -1) paintGame.startTime = getTime();
+            if (paintWipe('right', 45*TICK_MS, paintGame.startTime, 0, 0)) {
+                resetPlayfield(currentPlayer);
+                setGameMode(GM_HIGHSCORE_ENTRY);
+            }
+        }
+    }
+
+    if (gameMode === GM_HIGHSCORE_ENTRY) {
+        paintClaimedAndLives();
+        if (scores[currentPlayer] > highscore[highscore.length-1][0]) paintHighscoreEntry();
+        else setGameMode(GM_HIGHSCORE);
+    }
+
+    if (gameMode === GM_HIGHSCORE) {
+        if (paintGame.waitCounter === -1) paintGame.waitCounter = frameCounter;
+        paintPlayfield();
+        printAt('CREDITS', 0, 11, COLOR_HEX[YELLOW], CENTER_X);
+        printAt(String(credit).padStart(2,'0'), 0, 18, COLOR_HEX[YELLOW], CENTER_X);
+        paintHighscore();
+        if ((frameCounter - paintGame.waitCounter) > 2.5 * TPS) {
+            if (paintGame.startTime === -1) paintGame.startTime = getTime();
+            if (paintWipe('up', 45*TICK_MS, paintGame.startTime, 0, 0)) initAttractMode();
+        }
+    }
+}
+
+// ═══════════════════════════════════════════════════════════
+//  GAME LOOP
+// ═══════════════════════════════════════════════════════════
+
+function gameLoop(timestamp) {
+    requestAnimationFrame(gameLoop);
+    if (lastTime === 0) lastTime = timestamp;
+    var loops = 0;
+    while (timestamp > nextGameTick && loops < MAX_SKIP) {
+        handleMovement();
+        trigUp = trigDown = trigFast = false;
+        frameCounter++;
+        if (getTime() - oneSecTick > 0) {
+            if (!isDead && playerLives[currentPlayer] > 0 && gameMode === GM_GAME) tickSparxRespawn();
+            oneSecTick = getTime() + 1000;
+        }
+        nextGameTick += TICK_MS;
+        if (timestamp > nextGameTick + MAX_TIME) nextGameTick = timestamp + TICK_MS;
+        loops++;
+    }
+    g.clearRect(0, 0, SCREEN_W, SCREEN_H);
+    paintGame();
+    ctx.clearRect(0, 0, SCREEN_W, SCREEN_H);
+    ctx.drawImage(gameCanvas, 0, 0);
+}
+
+// ═══════════════════════════════════════════════════════════
+//  INIT
+// ═══════════════════════════════════════════════════════════
+
+async function init() {
+    // fonts
+    try {
+        var fa = await fetch('data/qix-small.ttf').then(function(r){return r.arrayBuffer()});
+        var fb = await fetch('data/qix-large.ttf').then(function(r){return r.arrayBuffer()});
+        var fSmall = new FontFace('qix-s', fa), fLarge = new FontFace('qix-l', fb);
+        await Promise.all([fSmall.load(), fLarge.load()]);
+        document.fonts.add(fSmall); document.fonts.add(fLarge);
+        fontSmall = '32px qix-s'; fontLarge = '32px qix-l'; fontScore = '40px qix-l';
+    } catch(e) { fontSmall = fontLarge = fontScore = '32px monospace'; }
+
+    // images
+    try { logoImg    = await loadImage('data/qix_logo.png');      } catch(e) {}
+    try { gameOverImg = await loadImage('data/qix_game_over.png'); } catch(e) {}
+    try { liveW      = await loadImage('data/qix_live_w.png');     } catch(e) {}
+    try { liveR      = await loadImage('data/qix_live_r.png');     } catch(e) {}
+    for (var i = 1; i <= 8; i++)
+        try { fuseSprites.push(await loadImage('data/fuse/fuse_' + i + '.png')); } catch(e) {}
+    for (var j = 1; j <= 14; j++)
+        try { sparxSprites.push(await loadImage('data/sparx/sparx_' + String(j).padStart(2,'0') + '.png')); } catch(e) {}
+    for (var k = 1; k <= 16; k++)
+        try { superSparxSprites.push(await loadImage('data/super_sparx/super_sparx_' + String(k).padStart(2,'0') + '.png')); } catch(e) {}
+
+    // sounds
+    var soundNames = ['background','fuse','fill_fast','fill_slow','kill','spawn','win'];
+    for (var si = 0; si < soundNames.length; si++)
+        await audioLoadFile(soundNames[si]).catch(function(){});
+
+    // highscore
+    try { var h = JSON.parse(localStorage.getItem('qix_highscore')); if (h) highscore = h; } catch(e) {}
+
+    // attract script
+    try {
+        var r = await fetch('data/attract_script.txt');
+        attractScript = (await r.text()).split('\n');
+    } catch(e) {
+        attractScript = ['CLS','TXT, (72, 56)-(190,61), "QIX HTML5"','sleep 240','wipe up (16 Frames)'];
+    }
+
+    initAttractMode();
+    lastTime      = performance.now();
+    nextGameTick  = lastTime;
+    oneSecTick    = getTime() + 1000;
+    requestAnimationFrame(gameLoop);
+}
+
+init();
+
+})();
+</script>
+</body>
+</html>
