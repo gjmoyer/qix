@@ -6,6 +6,7 @@ import {
   Color,
   GAME,
   MoveMode,
+  PLAY,
   Vis,
 } from '../constants.js';
 import {
