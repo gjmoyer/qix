@@ -23,14 +23,17 @@ Then open `http://localhost:8000`.
 | Key | Action |
 |-----|--------|
 | Arrow keys | Move Styx |
-| Shift | Fast draw |
-| Alt (Option) | Slow draw |
+| Shift (either) | Fast draw |
+| Alt / Option (either) | Slow draw |
+| M | Mute / unmute audio |
 | 5 | Insert 1 credit |
 | 6 | Insert 2 credits |
 | 1 | Start 1-player game |
 | 2 | Start 2-player game |
 | 8 | Decrease starting lives (min 3) |
 | 9 | Increase starting lives (max 9) |
+
+Press any key once to unlock sound (browser autoplay policy).
 
 ## Gameplay
 
@@ -50,18 +53,26 @@ Claim 75% of the playfield by drawing lines with Styx. Avoid the three opponents
 - High score persistence (localStorage)
 - Web Audio API sound effects
 
+## Develop
+
+```bash
+npm test          # geometry, attract, assets unit tests (Node ≥18)
+npm start         # python3 -m http.server 8000
+```
+
 ## Code layout
 
 ES modules under `js/` — no bundler required:
 
 | Module | Role |
 |--------|------|
-| `main.js` | Bootstrap, game loop |
-| `game.js` | Game class (all mutable state) |
+| `main.js` | Bootstrap, game loop, load-error UI |
+| `game.js` | Game class (state + orchestration) |
+| `entities/` | Player, fill, sparx, qix, fuse logic |
 | `constants.js` | Frozen enums / tuning |
 | `geometry.js` | Pure vector / polygon math |
 | `renderer.js` | Canvas drawing |
-| `audio.js` | Web Audio wrapper |
+| `audio.js` | Web Audio + mute |
 | `input.js` | Keyboard controller |
 | `attract.js` | Attract-mode script interpreter |
 | `assets.js` | Fonts, images, high scores |

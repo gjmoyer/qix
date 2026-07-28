@@ -9,6 +9,9 @@ const DIRS = Object.freeze([
   'ArrowDown',
 ]);
 
+const isShift = (code) => code === 'ShiftLeft' || code === 'ShiftRight';
+const isAlt = (code) => code === 'AltLeft' || code === 'AltRight';
+
 /**
  * @typedef {object} InputState
  * @property {boolean} up
@@ -29,6 +32,7 @@ const DIRS = Object.freeze([
  * @property {(n: number) => void} [onCredit]
  * @property {(delta: number) => void} [onLivesAdjust]
  * @property {(players: number) => void} [onStartGame]
+ * @property {() => void} [onMuteToggle]
  */
 
 export class InputController {
@@ -51,7 +55,6 @@ export class InputController {
   /** @type {InputCallbacks} */
   #cb;
 
-  // Arrow properties so listeners keep `this` without .bind on private methods
   /** @param {KeyboardEvent} e */
   #onKeyDown = (e) => {
     this.#cb.onInteract?.();
@@ -69,8 +72,8 @@ export class InputController {
         this.state.down = true;
         this.state.trigDown = true;
       }
-      if (e.code === 'AltLeft') this.state.fireSlow = true;
-      if (e.code === 'ShiftLeft') {
+      if (isAlt(e.code)) this.state.fireSlow = true;
+      if (isShift(e.code)) {
         this.state.fireFast = true;
         this.state.trigFast = true;
       }
@@ -80,6 +83,8 @@ export class InputController {
     if (e.code === 'Digit6') this.#cb.onCredit?.(2);
     if (e.code === 'Digit8') this.#cb.onLivesAdjust?.(-1);
     if (e.code === 'Digit9') this.#cb.onLivesAdjust?.(1);
+    // Mute on keydown so it works in attract and in-game
+    if (e.code === 'KeyM') this.#cb.onMuteToggle?.();
     e.preventDefault();
   };
 
@@ -89,8 +94,14 @@ export class InputController {
     const attract = this.#cb.isAttract?.() ?? false;
 
     if (!attract) {
-      if (e.code === 'AltLeft') this.state.fireSlow = false;
-      if (e.code === 'ShiftLeft') this.state.fireFast = false;
+      if (isAlt(e.code)) {
+        this.state.fireSlow =
+          !!this.#keys.AltLeft || !!this.#keys.AltRight;
+      }
+      if (isShift(e.code)) {
+        this.state.fireFast =
+          !!this.#keys.ShiftLeft || !!this.#keys.ShiftRight;
+      }
 
       const active = DIRS.filter((d) => this.#keys[d]);
       this.state.left = false;

@@ -1,6 +1,6 @@
 /**
  * Attract-mode script interpreter.
- * Operates on a Game instance — no module-level shared state.
+ * Token table + handlers built once per Game instance.
  */
 
 import { COLOR_HEX, Color, Font, MoveMode, TIMING, Vis } from './constants.js';
@@ -14,7 +14,6 @@ const Flag = Object.freeze({
   DIRECT_TO_BUFFER: 8,
 });
 
-/** Stable command ids for draw-buffer identity (DEL matching). */
 export const AttractCmd = Object.freeze({
   TEXT: 'text',
   SLEEP: 'sleep',
@@ -24,12 +23,51 @@ export const AttractCmd = Object.freeze({
   HIGH_SCORE: 'highScore',
 });
 
+/** Commands that hold the script until they finish */
+const BLOCKING_CMDS = new Set([
+  AttractCmd.SLEEP,
+  AttractCmd.WIPE,
+  AttractCmd.MOVE_STYX,
+  AttractCmd.WAIT,
+]);
+
+// Precompiled regexes (module-level, immutable)
+const RX = Object.freeze({
+  TXT: /TXT,\s*\(\s*(\d+)\s*,\s*(\d+)\s*\)\s*-\s*\(\s*(\d+),\s*(\d+)\s*\)\s*,\s*"(.+)"/,
+  DEL: /DEL,\s*\(\s*"(.+?)"\s*\)/,
+  GO: /^(GO|FAST|SLOW),\s*\(\s*(\d+)\s*,\s*(\d+)\s*\)/,
+  X: /X,\s*\(\s*(\d+)\s*,\s*(\d+)\s*\)/,
+  sleep: /sleep\s*(\d+)/,
+  wipe: /wipe (.+?) \((\d+) [Ff]rames\)\s*((from)\s+(\d+))?\s*((to)\s+(\d+))?/,
+  INIT: /INIT\s*\(\s*(qix|sparx|fuse)\s*\)/,
+  WAIT: /WAIT\s*\(\s*(sparx|fuse)\s*,\s*(\d+)\s*,\s*(\d+)\s*\)/,
+  move_qix: /move_qix\((.+)\)/,
+});
+
 /**
- * Ensure game has stable attract command handlers (once per game).
+ * True if drawBuf has a command that should pause script advance.
+ * TXT / high-score painters are non-blocking (they stay on screen).
+ * @param {any[]} drawBuf
+ */
+export function drawBufIsBlocking(drawBuf) {
+  for (let i = 0; i < drawBuf.length; i++) {
+    const e = drawBuf[i];
+    if (!e || !e.length) continue;
+    const head = e[0];
+    if (typeof head === 'string' && BLOCKING_CMDS.has(head)) return true;
+    // Bound wipe from startGameAnim uses AttractCmd.WIPE string — covered above.
+    // Legacy function entries: treat zero-arg painters as non-blocking.
+    if (typeof head === 'function' && e.length > 1) return true;
+  }
+  return false;
+}
+
+/**
+ * Build stable helpers + token dispatch once per game.
  * @param {import('./game.js').Game} game
  */
-function ensureHelpers(game) {
-  if (game._attractHelpers) return game._attractHelpers;
+function ensureAttract(game) {
+  if (game._attract) return game._attract;
 
   const helpers = {
     [AttractCmd.TEXT](text, x, y) {
@@ -100,39 +138,6 @@ function ensureHelpers(game) {
     },
   };
 
-  game._attractHelpers = helpers;
-  return helpers;
-}
-
-/**
- * Resolve a draw-buf entry to a callable.
- * Supports [fn, ...args], [cmdId, ...args], and [fn] forms.
- * @param {import('./game.js').Game} game
- * @param {any[]} elem
- */
-function runDrawEntry(game, elem) {
-  const helpers = ensureHelpers(game);
-  const head = elem[0];
-  const args = elem.slice(1);
-
-  if (typeof head === 'function') {
-    return head.length === 0 && args.length === 0
-      ? head()
-      : head.apply(null, args);
-  }
-  if (typeof head === 'string' && helpers[head]) {
-    return helpers[head](...args);
-  }
-  return false;
-}
-
-/**
- * @param {import('./game.js').Game} game
- */
-export function handleAttractMovement(game) {
-  const helpers = ensureHelpers(game);
-  let leaveLoop = false;
-
   const fnGO = (m) => {
     game.attractSleep = true;
     let sp = null;
@@ -144,25 +149,36 @@ export function handleAttractMovement(game) {
     return [AttractCmd.MOVE_STYX, d, sp, [+m[2], +m[3]]];
   };
 
-  /** @type {Record<string, [RegExp|string, Function, number]>} */
-  const tokens = {
-    TXT: [
-      /TXT,\s*\(\s*(\d+)\s*,\s*(\d+)\s*\)\s*-\s*\(\s*(\d+),\s*(\d+)\s*\)\s*,\s*"(.+)"/,
-      (m) => [AttractCmd.TEXT, m[5], +m[1], +m[2]],
-      Flag.ADD_TO_BUFFER,
-    ],
-    CLS: ['', () => game.resetPlayfield(), Flag.DIRECT_CALL],
-    KILL: [
-      '',
-      () => {
-        game.pointOfDeath = [...game.playerCoords[game.currentPlayer]];
+  /** @type {Array<{ id: string, rx: RegExp|null, fn: Function, flags: number }>} */
+  const tokenList = [
+    {
+      id: 'TXT',
+      rx: RX.TXT,
+      fn: (m) => [AttractCmd.TEXT, m[5], +m[1], +m[2]],
+      flags: Flag.ADD_TO_BUFFER,
+    },
+    {
+      id: 'CLS',
+      rx: null,
+      fn: () => game.resetPlayfield(),
+      flags: Flag.DIRECT_CALL,
+    },
+    {
+      id: 'KILL',
+      rx: null,
+      fn: () => {
+        game.pointOfDeath = [
+          game.playerCoords[game.currentPlayer][0],
+          game.playerCoords[game.currentPlayer][1],
+        ];
         game.killPlayer();
       },
-      Flag.DIRECT_CALL,
-    ],
-    DEL: [
-      /DEL,\s*\(\s*"(.+?)"\s*\)/,
-      (m) => {
+      flags: Flag.DIRECT_CALL,
+    },
+    {
+      id: 'DEL',
+      rx: RX.DEL,
+      fn: (m) => {
         const t = m[1];
         for (let i = game.drawBuf.length - 1; i >= 0; i--) {
           const e = game.drawBuf[i];
@@ -171,29 +187,31 @@ export function handleAttractMovement(game) {
           }
         }
       },
-      0,
-    ],
-    GO: [
-      /^(GO|FAST|SLOW),\s*\(\s*(\d+)\s*,\s*(\d+)\s*\)/,
-      fnGO,
-      Flag.LEAVE_LOOP | Flag.ADD_TO_BUFFER,
-    ],
-    SLOW: [
-      /^(GO|FAST|SLOW),\s*\(\s*(\d+)\s*,\s*(\d+)\s*\)/,
-      fnGO,
-      Flag.LEAVE_LOOP | Flag.ADD_TO_BUFFER,
-    ],
-    FAST: [
-      /^(GO|FAST|SLOW),\s*\(\s*(\d+)\s*,\s*(\d+)\s*\)/,
-      fnGO,
-      Flag.LEAVE_LOOP | Flag.ADD_TO_BUFFER,
-    ],
-    X: [
-      /X,\s*\(\s*(\d+)\s*,\s*(\d+)\s*\)/,
-      (m) => {
-        const x = +m[1];
-        const y = +m[2];
-        game.playerCoords[game.currentPlayer] = [x, y];
+      flags: 0,
+    },
+    {
+      id: 'GO',
+      rx: RX.GO,
+      fn: fnGO,
+      flags: Flag.LEAVE_LOOP | Flag.ADD_TO_BUFFER,
+    },
+    {
+      id: 'SLOW',
+      rx: RX.GO,
+      fn: fnGO,
+      flags: Flag.LEAVE_LOOP | Flag.ADD_TO_BUFFER,
+    },
+    {
+      id: 'FAST',
+      rx: RX.GO,
+      fn: fnGO,
+      flags: Flag.LEAVE_LOOP | Flag.ADD_TO_BUFFER,
+    },
+    {
+      id: 'X',
+      rx: RX.X,
+      fn: (m) => {
+        game.playerCoords[game.currentPlayer] = [+m[1], +m[2]];
         game.deadCounter = game.calcMaxExplodingLineSteps();
         game.deadCountDir = -1;
         game.isDead = true;
@@ -201,27 +219,30 @@ export function handleAttractMovement(game) {
         game.elemVis[Vis.STYX] = true;
         game.attractSleep = true;
         game.moveMode[0] = MoveMode.GRID;
-        // Original uses absolute game-time 1500ms (not relative)
-        return [AttractCmd.SLEEP, 1500];
+        // Relative sleep so loop restarts still wait for the spawn anim
+        return [AttractCmd.SLEEP, game.getTime() + 1500];
       },
-      Flag.LEAVE_LOOP | Flag.ADD_TO_BUFFER,
-    ],
-    high_score_table: [
-      '',
-      () => helpers[AttractCmd.HIGH_SCORE](),
-      Flag.DIRECT_TO_BUFFER,
-    ],
-    sleep: [
-      /sleep\s*(\d+)/,
-      (m) => {
+      flags: Flag.LEAVE_LOOP | Flag.ADD_TO_BUFFER,
+    },
+    {
+      id: 'high_score_table',
+      rx: null,
+      fn: () => helpers[AttractCmd.HIGH_SCORE](),
+      flags: Flag.DIRECT_TO_BUFFER,
+    },
+    {
+      id: 'sleep',
+      rx: RX.sleep,
+      fn: (m) => {
         game.attractSleep = true;
         return [AttractCmd.SLEEP, game.getTime() + +m[1] * TIMING.TICK_MS];
       },
-      Flag.LEAVE_LOOP | Flag.ADD_TO_BUFFER,
-    ],
-    wipe: [
-      /wipe (.+?) \((\d+) [Ff]rames\)\s*((from)\s+(\d+))?\s*((to)\s+(\d+))?/,
-      (m) => {
+      flags: Flag.LEAVE_LOOP | Flag.ADD_TO_BUFFER,
+    },
+    {
+      id: 'wipe',
+      rx: RX.wipe,
+      fn: (m) => {
         let ws = 0;
         let we = 0;
         if (m[5]) ws = +m[5];
@@ -235,79 +256,135 @@ export function handleAttractMovement(game) {
           we,
         ];
       },
-      Flag.LEAVE_LOOP | Flag.ADD_TO_BUFFER,
-    ],
-    INIT: [
-      /INIT\s*\(\s*(qix|sparx|fuse)\s*\)/,
-      (m) => {
+      flags: Flag.LEAVE_LOOP | Flag.ADD_TO_BUFFER,
+    },
+    {
+      id: 'INIT',
+      rx: RX.INIT,
+      fn: (m) => {
         const idx = { qix: Vis.QIX, sparx: Vis.SPARX, fuse: Vis.FUSE }[m[1]];
         if (idx === Vis.QIX) game.initQix(game.currentPlayer);
         if (idx === Vis.SPARX) game.resetSparx(game.currentPlayer);
         game.elemVis[idx] = !game.elemVis[idx];
         game.elemMov[idx] = game.elemVis[idx];
       },
-      0,
-    ],
-    WAIT: [
-      /WAIT\s*\(\s*(sparx|fuse)\s*,\s*(\d+)\s*,\s*(\d+)\s*\)/,
-      (m) => [AttractCmd.WAIT, m[1], [+m[2], +m[3]]],
-      Flag.LEAVE_LOOP | Flag.ADD_TO_BUFFER,
-    ],
-    move_qix: [
-      /move_qix\((.+)\)/,
-      (m) => {
+      flags: 0,
+    },
+    {
+      id: 'WAIT',
+      rx: RX.WAIT,
+      fn: (m) => [AttractCmd.WAIT, m[1], [+m[2], +m[3]]],
+      flags: Flag.LEAVE_LOOP | Flag.ADD_TO_BUFFER,
+    },
+    {
+      id: 'move_qix',
+      rx: RX.move_qix,
+      fn: (m) => {
         fetch(`data/${m[1]}`)
           .then((r) => r.json())
           .then((d) => {
             const ci = { BLUE: Color.BLUE, GREEN: Color.GREEN, RED: Color.RED };
-            for (const it of d) {
-              it.color = COLOR_HEX[ci[it.color]];
+            for (let i = 0; i < d.length; i++) {
+              d[i].color = COLOR_HEX[ci[d[i].color]];
             }
             game.elemVis[Vis.QIX] = true;
             game.elemMov[Vis.QIX] = true;
             game.initQix(game.currentPlayer, d);
           });
       },
-      Flag.LEAVE_LOOP,
-    ],
-  };
+      flags: Flag.LEAVE_LOOP,
+    },
+  ];
 
-  if (game.drawBuf.length === 0) game.attractSleep = false;
-  if (!game.attractSleep && !game.startGameWipe) {
-    while (true) {
-      const line = nextScriptLine(game);
-      if (!line || !line.length) continue;
-      if (line[0] === '#') continue;
-      for (const [tid, [rx, fn, flags]] of Object.entries(tokens)) {
-        if (!line.startsWith(tid)) continue;
-        if (flags & Flag.LEAVE_LOOP) leaveLoop = true;
-        if (flags & Flag.DIRECT_CALL) {
-          fn();
-        } else if (flags & Flag.DIRECT_TO_BUFFER) {
-          game.drawBuf.push([fn]);
-        } else {
-          const re = new RegExp(/** @type {RegExp} */ (rx));
-          const m = line.match(re);
-          if (m) {
-            const result = fn(m);
-            if (flags & Flag.ADD_TO_BUFFER) game.drawBuf.push(result);
-          }
-        }
-        break;
-      }
-      if (leaveLoop) break;
-    }
+  // Longer ids first so "SLOW" is not shadowed (order in list already OK;
+  // "sleep" vs "SLOW" differ by case).
+  game._attract = { helpers, tokenList };
+  return game._attract;
+}
+
+/**
+ * @param {import('./game.js').Game} game
+ * @param {any[]} elem
+ */
+function runDrawEntry(game, elem) {
+  const { helpers } = ensureAttract(game);
+  const head = elem[0];
+  if (typeof head === 'function') {
+    return elem.length === 1 ? head() : head.apply(null, elem.slice(1));
   }
+  if (typeof head === 'string' && helpers[head]) {
+    return helpers[head](...elem.slice(1));
+  }
+  return false;
 }
 
 /**
  * @param {import('./game.js').Game} game
  */
-function nextScriptLine(game) {
-  if (game.attractIdx >= game.attractScript.length) game.initAttractMode();
-  const line = game.attractScript[game.attractIdx].trim();
-  game.attractIdx++;
-  return line;
+export function handleAttractMovement(game) {
+  const { tokenList } = ensureAttract(game);
+
+  // Pause script only while a blocking cmd (sleep/wipe/move/wait) is active.
+  // Permanent painters (TXT, high score) must NOT hold the script — that was
+  // the freeze after the final layout: high_score stayed in drawBuf forever,
+  // so the old `drawBuf.length === 0` unstick never ran and attractSleep
+  // could leave the interpreter wedged past EOF.
+  const blocking = drawBufIsBlocking(game.drawBuf);
+  if (!blocking) {
+    game.attractSleep = false;
+  }
+
+  // Past end of script and nothing left to play out → full restart
+  if (
+    game.attractIdx >= game.attractScript.length &&
+    !blocking &&
+    !game.startGameWipe
+  ) {
+    game.initAttractMode();
+  }
+
+  if (!blocking && !game.attractSleep && !game.startGameWipe) {
+    let leaveLoop = false;
+    // Cap lines per tick so a comment-only stretch can't hang the tab
+    const guardMax = Math.max(64, game.attractScript.length + 8);
+    let guard = 0;
+
+    while (!leaveLoop && guard++ < guardMax) {
+      if (game.attractIdx >= game.attractScript.length) {
+        // Finished the script mid-drain — restart cleanly next tick
+        game.initAttractMode();
+        break;
+      }
+
+      const line = game.attractScript[game.attractIdx].trim();
+      game.attractIdx++;
+
+      if (!line.length) continue;
+      if (line[0] === '#') continue;
+
+      for (let ti = 0; ti < tokenList.length; ti++) {
+        const tok = tokenList[ti];
+        if (!line.startsWith(tok.id)) continue;
+
+        if (tok.flags & Flag.LEAVE_LOOP) leaveLoop = true;
+
+        if (tok.flags & Flag.DIRECT_CALL) {
+          tok.fn();
+        } else if (tok.flags & Flag.DIRECT_TO_BUFFER) {
+          game.drawBuf.push([tok.fn]);
+        } else if (tok.rx) {
+          const m = line.match(tok.rx);
+          if (m) {
+            const result = tok.fn(m);
+            if (tok.flags & Flag.ADD_TO_BUFFER && result) {
+              game.drawBuf.push(result);
+            }
+          }
+        }
+        break;
+      }
+    }
+  }
 }
 
 /**
@@ -321,17 +398,23 @@ export function paintAttractMode(game) {
   game.paintSparx();
   game.paintQix();
 
-  const removeIndexes = [];
-  for (let i = 0; i < game.drawBuf.length; i++) {
-    const elem = game.drawBuf[i];
+  const buf = game.drawBuf;
+  let w = 0;
+  for (let i = 0; i < buf.length; i++) {
+    const elem = buf[i];
     if (!elem) continue;
+    let done = false;
     if (elem.length === 1 && typeof elem[0] === 'function') {
       elem[0]();
-    } else if (runDrawEntry(game, elem)) {
-      removeIndexes.push(i);
+    } else {
+      done = !!runDrawEntry(game, elem);
+    }
+    // If wipe cleared drawBuf mid-iteration, stop compacting the old array
+    if (game.drawBuf !== buf) return;
+    if (!done) {
+      if (w !== i) buf[w] = elem;
+      w++;
     }
   }
-  for (let j = removeIndexes.length - 1; j >= 0; j--) {
-    game.drawBuf.splice(removeIndexes[j], 1);
-  }
+  buf.length = w;
 }

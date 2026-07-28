@@ -1,5 +1,6 @@
 /**
  * Web Audio API wrapper. Instance-owned — no module-level shared state.
+ * Prefetches decoded buffers on first user gesture to avoid SFX stutter.
  */
 export class AudioSystem {
   #ctx = null;
@@ -8,7 +9,9 @@ export class AudioSystem {
   #currentSound = '';
   #currentSource = null;
   #enabled = true;
+  #muted = false;
   #userInteracted = false;
+  #prefetchStarted = false;
   /** @type {() => boolean} */
   #shouldSkipBackground;
 
@@ -21,11 +24,34 @@ export class AudioSystem {
   }
 
   markInteracted() {
+    if (this.#userInteracted) return;
     this.#userInteracted = true;
+    this.#prefetchDecoded();
   }
 
   get enabled() {
     return this.#enabled;
+  }
+
+  get muted() {
+    return this.#muted;
+  }
+
+  get userInteracted() {
+    return this.#userInteracted;
+  }
+
+  /** @returns {boolean} new muted state */
+  toggleMute() {
+    this.#muted = !this.#muted;
+    if (this.#muted) this.stop();
+    return this.#muted;
+  }
+
+  /** @param {boolean} value */
+  setMuted(value) {
+    this.#muted = !!value;
+    if (this.#muted) this.stop();
   }
 
   #getContext() {
@@ -44,6 +70,16 @@ export class AudioSystem {
   }
 
   /**
+   * Decode all loaded raw buffers in the background after first gesture.
+   */
+  #prefetchDecoded() {
+    if (this.#prefetchStarted) return;
+    this.#prefetchStarted = true;
+    const names = [...this.#raw.keys()];
+    Promise.all(names.map((n) => this.#ensureDecoded(n).catch(() => {})));
+  }
+
+  /**
    * @param {string} name
    * @returns {Promise<AudioBuffer>}
    */
@@ -57,9 +93,7 @@ export class AudioSystem {
     return buf;
   }
 
-  /**
-   * @param {string} name
-   */
+  /** @param {string} name */
   async loadFile(name) {
     try {
       const res = await fetch(`data/sfx/qix_${name}.wav`);
@@ -75,9 +109,10 @@ export class AudioSystem {
    * @param {number} [repeat] -1 = loop
    */
   play(name, repeat = -1) {
-    if (!this.#enabled || !this.#raw.has(name)) return;
+    if (this.#muted || !this.#enabled || !this.#raw.has(name)) return;
     this.#ensureDecoded(name)
       .then(() => {
+        if (this.#muted) return;
         if (name === this.#currentSound) return;
         if (this.#currentSource) {
           try {
