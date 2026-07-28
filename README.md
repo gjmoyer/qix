@@ -2,7 +2,7 @@
 
 A faithful browser port of the Taito arcade classic **QIX** (1981). Single HTML file, no dependencies.
 
-[Watch Demo Video](Qix-demo.mov)
+[Watch Demo Video](Qix-demo.mp4)
 
 ## Play
 
