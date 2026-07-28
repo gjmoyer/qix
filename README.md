@@ -1,0 +1,51 @@
+# QIX - HTML5
+
+A faithful browser port of the Taito arcade classic **QIX** (1981). Single HTML file, no dependencies.
+
+## Play
+
+Serve the directory with any HTTP server and open in a browser:
+
+```
+python3 -m http.server 8000
+# or
+npx serve .
+```
+
+Then open `http://localhost:8000`.
+
+> Must be served via HTTP — `fetch` and `FontFace` require it. Opening `index.html` directly from disk won't work.
+
+## Controls
+
+| Key | Action |
+|-----|--------|
+| Arrow keys | Move Styx |
+| Shift | Fast draw |
+| Alt (Option) | Slow draw |
+| 5 | Insert 1 credit |
+| 6 | Insert 2 credits |
+| 1 | Start 1-player game |
+| 2 | Start 2-player game |
+
+## Gameplay
+
+Claim 75% of the playfield by drawing lines with Styx. Avoid the three opponents:
+
+- **Qix** — a writhing line cluster that flies randomly inside unclaimed territory
+- **Sparx** — two sparks patrolling the playfield perimeter (more spawn every 37 seconds, turn into blue super sparx after 74 seconds)
+- **Fuse** — chases you along your path if you pause too long while drawing
+
+## Features
+
+- Canvas 2D rendering at 1024×1024 (256×256 game logic)
+- Full attract mode with scripted demo sequences
+- 2-player alternating mode
+- Level progression (2 Qix from level 3)
+- Stepwise polygon fill animation
+- High score persistence (localStorage)
+- Web Audio API sound effects
+
+## Credits
+
+Original game by Randy and Sandy Pfeiffer, released by Taito in 1981. Python reference implementation by [YogaSurfTech/pyqix](https://github.com/YogaSurfTech/pyqix).
